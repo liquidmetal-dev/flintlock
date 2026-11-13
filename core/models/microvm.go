@@ -54,6 +54,9 @@ type MicroVMSpec struct {
 	CPUConfig *CPUConfig `json:"cpu_config,omitempty" validate:"omitempty"`
 	// Balloon, when set, attaches a memory balloon device to the machine.
 	Balloon *Balloon `json:"balloon,omitempty"`
+	// SnapshotSource is the snapshot the microvm is restored from. It is only used when
+	// the microvm is first created.
+	SnapshotSource *SnapshotSource `json:"snapshot_source,omitempty"`
 	// CreatedAt indicates the time the microvm was created at.
 	CreatedAt int64 `json:"created_at" validate:"omitempty,datetimeInPast"`
 	// UpdatedAt indicates the time the microvm was last updated.
