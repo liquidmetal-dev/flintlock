@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/liquidmetal-dev/flintlock/pkg/dirlock"
 	"os"
 	"path/filepath"
 	"time"
@@ -118,7 +119,7 @@ func (s *Service) Create(ctx context.Context, in ports.VolumeCreateInput) (*port
 
 	dir := s.volumesDir(in.VMID)
 
-	if err := os.MkdirAll(dir, dirPerm); err != nil {
+	if err := dirlock.OSMkdirAll(dir, dirPerm); err != nil {
 		return nil, fmt.Errorf("creating %s: %w", dir, err)
 	}
 
