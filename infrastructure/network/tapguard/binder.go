@@ -59,10 +59,17 @@ type Prober interface {
 }
 
 // Policy is the address policy of one interface.
+//
+// A policy with Static addresses and no Prefixes turns learning off: the guest
+// can use only the static addresses, and they pass from the first packet.
+// Use this when flintlock or the layer above it assigns the addresses, for
+// example for short-lived sandboxes, where the delay of learning on first
+// contact matters.
 type Policy struct {
 	// MAC is the MAC address assigned to the guest.
 	MAC net.HardwareAddr
-	// Prefixes are the prefixes in which the guest can claim addresses.
+	// Prefixes are the prefixes in which the guest can claim addresses. With
+	// no prefixes the guest cannot claim any address.
 	// Include fe80::/64 to let the guest use IPv6 link-local addresses.
 	Prefixes []netip.Prefix
 	// MaxPerFamily is the maximum number of learned and static addresses for
@@ -78,6 +85,30 @@ type Binding struct {
 	Addr      netip.Addr
 	Static    bool
 	LastClaim time.Time
+}
+
+// Stats counts the decisions of the Binder for one interface.
+type Stats struct {
+	// ClaimsAccepted counts claims that bound a new address.
+	ClaimsAccepted uint64
+	// ClaimsRefreshed counts claims for an address that was already bound.
+	ClaimsRefreshed uint64
+	// RejectedMACMismatch, RejectedOutsidePrefixes, RejectedAddressInUse and
+	// RejectedTooManyAddresses count claims and unknown sources that the
+	// Binder rejected, by reason.
+	RejectedMACMismatch      uint64
+	RejectedOutsidePrefixes  uint64
+	RejectedAddressInUse     uint64
+	RejectedTooManyAddresses uint64
+	// StoreErrors counts bindings that the store failed to write or remove.
+	StoreErrors uint64
+	// Probes counts probes sent for unknown sources and for refreshes.
+	Probes uint64
+	// ProbeErrors counts probes that could not be sent.
+	ProbeErrors uint64
+	// Expired counts learned bindings that were removed because the guest
+	// stopped claiming them.
+	Expired uint64
 }
 
 // BinderConfig configures a Binder.
@@ -99,6 +130,8 @@ type ifaceState struct {
 	policy   Policy
 	bindings map[netip.Addr]*binding
 	probes   map[netip.Addr]time.Time
+	paused   bool
+	stats    Stats
 }
 
 // Binder decides which addresses a guest can use. It turns claims into
@@ -204,6 +237,64 @@ func (b *Binder) RemoveInterface(ifindex int) error {
 	return b.unbindAll(ifindex, state)
 }
 
+// Pause stops probes and expiry for an interface, for example while its
+// microVM is paused or is being snapshotted. A paused guest cannot answer
+// probes, so its learned addresses would otherwise expire.
+func (b *Binder) Pause(ifindex int) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	state, ok := b.ifaces[ifindex]
+	if !ok {
+		return fmt.Errorf("%w: %d", ErrUnknownInterface, ifindex)
+	}
+
+	state.paused = true
+
+	return nil
+}
+
+// Resume restarts probes and expiry for an interface. The learned addresses
+// count as claimed at the time of the resume, so the guest has a full TTL to
+// answer the next probe.
+func (b *Binder) Resume(ifindex int) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	state, ok := b.ifaces[ifindex]
+	if !ok {
+		return fmt.Errorf("%w: %d", ErrUnknownInterface, ifindex)
+	}
+
+	if !state.paused {
+		return nil
+	}
+
+	state.paused = false
+
+	now := b.config.Now()
+	for _, bound := range state.bindings {
+		if !bound.static {
+			bound.lastClaim = now
+		}
+	}
+
+	return nil
+}
+
+// Stats returns the decision counters of an interface.
+func (b *Binder) Stats(ifindex int) (Stats, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	state, ok := b.ifaces[ifindex]
+	if !ok {
+		return Stats{}, fmt.Errorf("%w: %d", ErrUnknownInterface, ifindex)
+	}
+
+	return state.stats, nil
+}
+
 // HandleEvent applies an event from the eBPF program.
 func (b *Binder) HandleEvent(event Event) error {
 	b.mu.Lock()
@@ -238,6 +329,10 @@ func (b *Binder) Refresh() error {
 	var errs []error
 
 	for ifindex, state := range b.ifaces {
+		if state.paused {
+			continue
+		}
+
 		for addr, bound := range state.bindings {
 			if bound.static {
 				continue
@@ -247,13 +342,16 @@ func (b *Binder) Refresh() error {
 
 			switch {
 			case age >= b.config.TTL:
+				state.stats.Expired++
+
 				if err := b.unbind(ifindex, state, addr); err != nil {
 					errs = append(errs, err)
 				}
 			case age >= b.config.RefreshAfter && now.Sub(bound.lastProbe) >= b.config.ProbeGap:
 				bound.lastProbe = now
-				if err := b.prober.Probe(ifindex, addr); err != nil {
-					errs = append(errs, fmt.Errorf("probing %s on %d: %w", addr, ifindex, err))
+
+				if err := b.probe(ifindex, state, addr); err != nil {
+					errs = append(errs, err)
 				}
 			}
 		}
@@ -284,6 +382,8 @@ func (b *Binder) Bindings(ifindex int) []Binding {
 
 func (b *Binder) claim(ifindex int, state *ifaceState, mac net.HardwareAddr, addr netip.Addr) error {
 	if !bytes.Equal(mac, state.policy.MAC) {
+		state.stats.RejectedMACMismatch++
+
 		return fmt.Errorf("%w: %s on %d", ErrMACMismatch, mac, ifindex)
 	}
 
@@ -295,14 +395,18 @@ func (b *Binder) claim(ifindex int, state *ifaceState, mac net.HardwareAddr, add
 
 	if bound, ok := state.bindings[addr]; ok {
 		bound.lastClaim = now
+		state.stats.ClaimsRefreshed++
 
 		return nil
 	}
 
 	if err := b.store.Bind(ifindex, addr); err != nil {
+		state.stats.StoreErrors++
+
 		return fmt.Errorf("binding %s to %d: %w", addr, ifindex, err)
 	}
 
+	state.stats.ClaimsAccepted++
 	state.bindings[addr] = &binding{lastClaim: now}
 	b.owners[addr] = ifindex
 	delete(state.probes, addr)
@@ -334,7 +438,15 @@ func (b *Binder) unknownSource(ifindex int, state *ifaceState, addr netip.Addr) 
 
 	state.probes[addr] = now
 
+	return b.probe(ifindex, state, addr)
+}
+
+func (b *Binder) probe(ifindex int, state *ifaceState, addr netip.Addr) error {
+	state.stats.Probes++
+
 	if err := b.prober.Probe(ifindex, addr); err != nil {
+		state.stats.ProbeErrors++
+
 		return fmt.Errorf("probing %s on %d: %w", addr, ifindex, err)
 	}
 
@@ -346,6 +458,8 @@ func (b *Binder) unknownSource(ifindex int, state *ifaceState, addr netip.Addr) 
 func (b *Binder) checkAddress(ifindex int, state *ifaceState, addr netip.Addr) error {
 	if owner, ok := b.owners[addr]; ok {
 		if owner != ifindex {
+			state.stats.RejectedAddressInUse++
+
 			return fmt.Errorf("%w: %s is bound to %d", ErrAddressInUse, addr, owner)
 		}
 
@@ -353,10 +467,14 @@ func (b *Binder) checkAddress(ifindex int, state *ifaceState, addr netip.Addr) e
 	}
 
 	if !inPrefixes(addr, state.policy.Prefixes) {
+		state.stats.RejectedOutsidePrefixes++
+
 		return fmt.Errorf("%w: %s on %d", ErrOutsidePrefixes, addr, ifindex)
 	}
 
 	if countFamily(state, addr.Is4()) >= state.policy.MaxPerFamily {
+		state.stats.RejectedTooManyAddresses++
+
 		return fmt.Errorf("%w: %d", ErrTooManyAddresses, ifindex)
 	}
 
@@ -368,6 +486,8 @@ func (b *Binder) unbind(ifindex int, state *ifaceState, addr netip.Addr) error {
 	delete(b.owners, addr)
 
 	if err := b.store.Unbind(ifindex, addr); err != nil {
+		state.stats.StoreErrors++
+
 		return fmt.Errorf("unbinding %s from %d: %w", addr, ifindex, err)
 	}
 

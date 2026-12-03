@@ -286,3 +286,97 @@ func TestBinder_policyNeedsMAC(t *testing.T) {
 
 	gt.Expect(f.binder.AddInterface(ifA, Policy{})).To(g.MatchError(ErrNoMAC))
 }
+
+func TestBinder_staticOnlyPolicyLearnsNothing(t *testing.T) {
+	gt := g.NewWithT(t)
+	f := newBinderFixture(t)
+
+	gt.Expect(f.binder.AddInterface(ifA, Policy{
+		MAC:    macA,
+		Static: []netip.Addr{netip.MustParseAddr("10.0.0.9")},
+	})).To(g.Succeed())
+
+	// A claim for the static address only refreshes it.
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "10.0.0.9"))).To(g.Succeed())
+
+	// Any other address is rejected and is not probed.
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "10.0.0.10"))).To(g.MatchError(ErrOutsidePrefixes))
+	gt.Expect(f.binder.HandleEvent(unknown(ifA, macA, "10.0.0.11"))).To(g.MatchError(ErrOutsidePrefixes))
+	gt.Expect(f.prober.probes).To(g.BeEmpty())
+	gt.Expect(f.binder.Bindings(ifA)).To(g.ConsistOf(g.HaveField("Addr", netip.MustParseAddr("10.0.0.9"))))
+}
+
+func TestBinder_pauseStopsProbesAndExpiry(t *testing.T) {
+	gt := g.NewWithT(t)
+	f := newBinderFixture(t)
+
+	gt.Expect(f.binder.AddInterface(ifA, policy(macA, "10.0.0.0/24"))).To(g.Succeed())
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "10.0.0.5"))).To(g.Succeed())
+
+	gt.Expect(f.binder.Pause(ifA)).To(g.Succeed())
+
+	// A paused guest cannot answer, so nothing is probed or expired.
+	f.clock.Advance(time.Hour)
+	gt.Expect(f.binder.Refresh()).To(g.Succeed())
+	gt.Expect(f.prober.probes).To(g.BeEmpty())
+	gt.Expect(f.store.has(ifA, "10.0.0.5")).To(g.BeTrue())
+
+	// After the resume the guest has a full refresh interval and TTL again.
+	gt.Expect(f.binder.Resume(ifA)).To(g.Succeed())
+	f.clock.Advance(9 * time.Second)
+	gt.Expect(f.binder.Refresh()).To(g.Succeed())
+	gt.Expect(f.prober.probes).To(g.BeEmpty())
+
+	f.clock.Advance(time.Second)
+	gt.Expect(f.binder.Refresh()).To(g.Succeed())
+	gt.Expect(f.prober.probes).To(g.HaveLen(1))
+
+	f.clock.Advance(20 * time.Second)
+	gt.Expect(f.binder.Refresh()).To(g.Succeed())
+	gt.Expect(f.store.has(ifA, "10.0.0.5")).To(g.BeFalse())
+
+	gt.Expect(f.binder.Pause(99)).To(g.MatchError(ErrUnknownInterface))
+	gt.Expect(f.binder.Resume(99)).To(g.MatchError(ErrUnknownInterface))
+}
+
+func TestBinder_stats(t *testing.T) {
+	gt := g.NewWithT(t)
+	f := newBinderFixture(t)
+
+	gt.Expect(f.binder.AddInterface(ifA, policy(macA, "10.0.0.0/24"))).To(g.Succeed())
+	gt.Expect(f.binder.AddInterface(ifB, policy(macB, "10.0.0.0/24"))).To(g.Succeed())
+	gt.Expect(f.binder.HandleEvent(claim(ifB, macB, "10.0.0.20"))).To(g.Succeed())
+
+	_ = f.binder.HandleEvent(claim(ifA, macA, "10.0.0.1"))    // accepted
+	_ = f.binder.HandleEvent(claim(ifA, macA, "10.0.0.1"))    // refreshed
+	_ = f.binder.HandleEvent(claim(ifA, macA, "10.0.0.2"))    // accepted
+	_ = f.binder.HandleEvent(claim(ifA, macA, "10.0.0.3"))    // too many
+	_ = f.binder.HandleEvent(claim(ifA, macB, "10.0.0.4"))    // wrong MAC
+	_ = f.binder.HandleEvent(claim(ifA, macA, "10.0.0.20"))   // in use
+	_ = f.binder.HandleEvent(claim(ifA, macA, "192.0.2.1"))   // outside
+	_ = f.binder.HandleEvent(unknown(ifA, macA, "192.0.2.2")) // outside
+
+	gt.Expect(f.binder.RemoveInterface(ifB)).To(g.Succeed())
+	_ = f.binder.HandleEvent(unknown(ifA, macA, "2001:db8::1")) // outside
+
+	f.clock.Advance(10 * time.Second)
+	gt.Expect(f.binder.Refresh()).To(g.Succeed()) // probes 10.0.0.1 and 10.0.0.2
+	f.clock.Advance(20 * time.Second)
+	gt.Expect(f.binder.Refresh()).To(g.Succeed()) // expires both
+
+	stats, err := f.binder.Stats(ifA)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(stats).To(g.Equal(Stats{
+		ClaimsAccepted:           2,
+		ClaimsRefreshed:          1,
+		RejectedMACMismatch:      1,
+		RejectedOutsidePrefixes:  3,
+		RejectedAddressInUse:     1,
+		RejectedTooManyAddresses: 1,
+		Probes:                   2,
+		Expired:                  2,
+	}))
+
+	_, err = f.binder.Stats(ifB)
+	gt.Expect(err).To(g.MatchError(ErrUnknownInterface))
+}

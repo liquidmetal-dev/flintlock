@@ -23,6 +23,14 @@
 // claim. The Binder probes learned addresses at intervals and removes a
 // binding when the guest stops replying.
 //
+// When flintlock or the layer above it assigns the addresses of a guest, for
+// example for short-lived sandboxes, give the Policy static addresses and no
+// prefixes. Learning is then off and the static addresses pass from the first
+// packet. Pause the Binder for an interface while its microVM is paused, so
+// that learned addresses do not expire. The Binder counts its decisions for
+// each interface (see Stats), and the program counts its verdicts (see
+// Guard.Counters).
+//
 // The program must be built with clang. Run hack/scripts/generate-tapguard.sh to
 // regenerate the Go bindings and the object files.
 package tapguard
