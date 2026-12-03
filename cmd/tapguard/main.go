@@ -35,8 +35,14 @@ func main() {
 		return
 	}
 
-	skel.PluginMain(add, cni.Check, cni.Del,
-		version.PluginSupports("0.3.0", "0.3.1", "0.4.0", "1.0.0"),
+	skel.PluginMainFuncs(skel.CNIFuncs{
+		Add:    add,
+		Del:    cni.Del,
+		Check:  cni.Check,
+		GC:     cni.GC,
+		Status: cni.Status,
+	},
+		version.PluginSupports("0.3.0", "0.3.1", "0.4.0", "1.0.0", "1.1.0"),
 		"tapguard: eBPF anti-spoofing and egress policy for guest interfaces")
 }
 

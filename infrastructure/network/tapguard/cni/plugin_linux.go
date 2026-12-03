@@ -315,6 +315,43 @@ func Del(args *skel.CmdArgs) error {
 	return err
 }
 
+// GC removes the attachments of the network that the runtime no longer
+// knows, and pinned state that a failed operation left behind.
+func GC(args *skel.CmdArgs) error {
+	conf, err := parse(args.StdinData)
+	if err != nil {
+		return err
+	}
+
+	valid := make([]agent.Valid, 0, len(conf.ValidAttachments))
+	for _, attachment := range conf.ValidAttachments {
+		valid = append(valid, agent.Valid{ContainerID: attachment.ContainerID, IfName: attachment.IfName})
+	}
+
+	return agent.Call(conf.Socket, agent.Request{
+		Op:         agent.OpGC,
+		Attachment: agent.Attachment{Network: conf.Name},
+		Valid:      valid,
+	})
+}
+
+// Status reports whether the plugin can guard new attachments: the agent
+// answers and the kernel can run the programs. Otherwise it returns the
+// CNI error for a plugin that is not available, so that the runtime does
+// not send ADD.
+func Status(args *skel.CmdArgs) error {
+	conf, err := parse(args.StdinData)
+	if err != nil {
+		return err
+	}
+
+	if err := agent.Call(conf.Socket, agent.Request{Op: agent.OpStatus}); err != nil {
+		return types.NewError(types.ErrPluginNotAvailable, "the tap guard is not available", err.Error())
+	}
+
+	return nil
+}
+
 // Check verifies that the guard of an attachment is attached and is the
 // first program on its hook.
 func Check(args *skel.CmdArgs) error {

@@ -153,6 +153,40 @@ func LoadWithOptions(opts LoadOptions) (*Guard, error) {
 	return guard, nil
 }
 
+// Supported reports whether the kernel can run the tap guard. It loads both
+// programs and lists the tcx programs of the loopback interface, which needs
+// tcx, without attaching anything.
+func Supported() error {
+	guard, err := LoadWithOptions(LoadOptions{Interfaces: 1, Bindings: 1})
+	if err != nil {
+		return err
+	}
+
+	if err := guard.Close(); err != nil {
+		return err
+	}
+
+	egress, err := LoadEgressWithOptions(EgressLoadOptions{Interfaces: 1, Rules: 1})
+	if err != nil {
+		return err
+	}
+
+	if err := egress.Close(); err != nil {
+		return err
+	}
+
+	loopback, err := net.InterfaceByName("lo")
+	if err != nil {
+		return fmt.Errorf("finding the loopback interface: %w", err)
+	}
+
+	if _, err := link.QueryPrograms(link.QueryOptions{Target: loopback.Index, Attach: ebpf.AttachTCXIngress}); err != nil {
+		return fmt.Errorf("listing tcx programs: %w", err)
+	}
+
+	return nil
+}
+
 // NewEventsMap creates a ring buffer for events that several instances of
 // the guard can share.
 func NewEventsMap() (*ebpf.Map, error) {

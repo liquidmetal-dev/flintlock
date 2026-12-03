@@ -20,6 +20,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/containernetworking/cni/pkg/skel"
+	"github.com/containernetworking/cni/pkg/types"
 	g "github.com/onsi/gomega"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -637,4 +638,63 @@ func arpReply(mac net.HardwareAddr, addr string, to net.HardwareAddr) []byte {
 	copy(arp[18:24], to)
 
 	return frame
+}
+
+// TestPlugin_gcAndStatus checks the CNI 1.1 verbs. STATUS reports the
+// plugin as available while the agent runs, and as not available, with the
+// CNI error for that, when it does not. GC removes an attachment that the
+// runtime no longer lists, keeps one that it lists, and removes pins without
+// a record.
+func TestPlugin_gcAndStatus(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	gt := g.NewWithT(t)
+	e := newEnv(t)
+	stop := e.startAgent()
+
+	version11 := map[string]any{"cniVersion": "1.1.0"}
+	gt.Expect(Status(e.args("", nil, version11))).To(g.Succeed())
+
+	args := e.args("container-1", []string{"10.0.0.5/24"}, version11)
+	_, err := Add(args)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(e.programs()).To(g.Equal(1))
+
+	gc := func(valid ...string) error {
+		attachments := make([]map[string]string, 0, len(valid))
+		for _, containerID := range valid {
+			attachments = append(attachments, map[string]string{"containerID": containerID, "ifname": "eth0"})
+		}
+
+		return GC(e.args("", nil, map[string]any{
+			"cniVersion":                 "1.1.0",
+			"cni.dev/valid-attachments": attachments,
+		}))
+	}
+
+	// A listed attachment stays, and pins without a record go.
+	orphan := filepath.Join(e.pinRoot, "vrf-a", "guests", "0123456789abcdef0123456789abcdef")
+	gt.Expect(os.MkdirAll(orphan, 0o700)).To(g.Succeed())
+
+	gt.Expect(gc("container-1")).To(g.Succeed())
+	gt.Expect(e.programs()).To(g.Equal(1))
+	gt.Expect(Check(args)).To(g.Succeed())
+	_, err = os.Stat(orphan)
+	gt.Expect(err).To(g.MatchError(os.ErrNotExist), "pins without a record were kept")
+
+	// An attachment that is no longer listed goes.
+	gt.Expect(gc()).To(g.Succeed())
+	gt.Expect(e.programs()).To(g.BeZero())
+	gt.Expect(Check(args)).NotTo(g.Succeed())
+
+	// Without the agent the plugin is not available.
+	stop()
+
+	var cniErr *types.Error
+
+	err = Status(e.args("", nil, version11))
+	gt.Expect(errors.As(err, &cniErr)).To(g.BeTrue())
+	gt.Expect(cniErr.Code).To(g.Equal(types.ErrPluginNotAvailable))
 }

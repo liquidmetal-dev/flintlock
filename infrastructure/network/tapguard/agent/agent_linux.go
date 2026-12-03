@@ -251,6 +251,83 @@ func (a *Agent) Check(attachment Attachment) error {
 	return run.tenant.Check(recorded.HostIfindex)
 }
 
+// GC removes the attachments of a network that are not in valid, and the
+// pinned state of guests that have no record in any network, which a failed
+// operation can leave behind.
+func (a *Agent) GC(network string, valid []Valid) error {
+	if network == "" {
+		return fmt.Errorf("%w: network is required", errInvalidAttachment)
+	}
+
+	keep := make(map[Valid]bool, len(valid))
+	for _, attachment := range valid {
+		keep[attachment] = true
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	errs := make([]error, 0, 2*len(a.records)+1)
+
+	for id, recorded := range a.records {
+		if recorded.Network != network || keep[Valid{ContainerID: recorded.ContainerID, IfName: recorded.IfName}] {
+			continue
+		}
+
+		a.config.Logger.Info("removing attachment that the runtime no longer knows", "attachment", recorded.Key())
+
+		delete(a.records, id)
+		errs = append(errs, a.detach(recorded), a.forget(recorded))
+	}
+
+	errs = append(errs, a.removeOrphanPins())
+
+	return errors.Join(errs...)
+}
+
+// removeOrphanPins removes the pin directories of guests without a record.
+// The agent owns the pin root, and Add records an attachment before it
+// releases the lock, so a directory without a record is left over.
+func (a *Agent) removeOrphanPins() error {
+	segments, err := os.ReadDir(a.config.PinRoot)
+	if err != nil {
+		return ignoreNotExist(err)
+	}
+
+	var errs []error
+
+	for _, segment := range segments {
+		if !segment.IsDir() {
+			continue
+		}
+
+		guestsDir := filepath.Join(a.config.PinRoot, segment.Name(), "guests")
+
+		guests, err := os.ReadDir(guestsDir)
+		if err != nil {
+			errs = append(errs, ignoreNotExist(err))
+
+			continue
+		}
+
+		for _, guest := range guests {
+			if _, ok := a.records[guest.Name()]; ok {
+				continue
+			}
+
+			a.config.Logger.Info("removing pins without a record", "path", filepath.Join(guestsDir, guest.Name()))
+			errs = append(errs, os.RemoveAll(filepath.Join(guestsDir, guest.Name())))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// Status reports whether the agent can guard new attachments.
+func (a *Agent) Status() error {
+	return tapguard.Supported()
+}
+
 // Close stops the agent. The pinned state of the guests stays, so that the
 // guests stay guarded and the next agent adopts them.
 func (a *Agent) Close() error {

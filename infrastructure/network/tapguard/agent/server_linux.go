@@ -16,9 +16,11 @@ import (
 
 // Operations of the protocol.
 const (
-	OpAdd   = "add"
-	OpDel   = "del"
-	OpCheck = "check"
+	OpAdd    = "add"
+	OpDel    = "del"
+	OpCheck  = "check"
+	OpGC     = "gc"
+	OpStatus = "status"
 )
 
 // requestTimeout bounds one request on the socket.
@@ -30,6 +32,15 @@ var errUnknownOp = errors.New("tapguard agent: unknown operation")
 type Request struct {
 	Op         string     `json:"op"`
 	Attachment Attachment `json:"attachment"`
+	// Valid lists the attachments of the network of Attachment that the
+	// caller still knows, for gc.
+	Valid []Valid `json:"valid,omitempty"`
+}
+
+// Valid identifies an attachment within a network.
+type Valid struct {
+	ContainerID string `json:"containerID"`
+	IfName      string `json:"ifName"`
 }
 
 // Response is the answer to a Request. Error is empty on success.
@@ -90,6 +101,10 @@ func (a *Agent) Do(request Request) error {
 		return a.Del(request.Attachment)
 	case OpCheck:
 		return a.Check(request.Attachment)
+	case OpGC:
+		return a.GC(request.Attachment.Network, request.Valid)
+	case OpStatus:
+		return a.Status()
 	default:
 		return fmt.Errorf("%w: %q", errUnknownOp, request.Op)
 	}
