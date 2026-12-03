@@ -78,11 +78,12 @@ func LoadEgress() (*Egress, error) {
 	return egress, nil
 }
 
-// Attach writes the policy of an interface and attaches the program to its
-// tcx ingress hook, after the programs that are already attached. Attach the
-// Guard first, so that the guard checks the source of a packet before the
-// policy checks its destination.
-func (e *Egress) Attach(ifindex int, policy EgressPolicy) error {
+// Attach writes the policy of an interface and attaches the program to the
+// tcx hook that sees the frames of the guest (see Device), after the programs
+// that are already attached. Attach the Guard first, with the same device, so
+// that the guard checks the source of a packet before the policy checks its
+// destination.
+func (e *Egress) Attach(ifindex int, device Device, policy EgressPolicy) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -97,12 +98,12 @@ func (e *Egress) Attach(ifindex int, policy EgressPolicy) error {
 	tcx, err := link.AttachTCX(link.TCXOptions{
 		Interface: ifindex,
 		Program:   e.objs.TapEgress,
-		Attach:    ebpf.AttachTCXIngress,
+		Attach:    device.attachType(),
 		Anchor:    link.Tail(),
 	})
 	if err != nil {
 		return errors.Join(
-			fmt.Errorf("attaching tcx ingress to %d: %w", ifindex, err),
+			fmt.Errorf("attaching tcx to %d: %w", ifindex, err),
 			e.deleteState(ifindex),
 		)
 	}

@@ -115,7 +115,7 @@ func newEgressStack(t *testing.T) *egressStack {
 	})).To(g.Succeed())
 
 	gt.Expect(guard.Attach(stack.ifindex, InterfaceConfig{MAC: guestMAC})).To(g.Succeed())
-	gt.Expect(egress.Attach(stack.ifindex, EgressPolicy{Mode: EgressNone})).To(g.Succeed())
+	gt.Expect(egress.Attach(stack.ifindex, DeviceTap, EgressPolicy{Mode: EgressNone})).To(g.Succeed())
 
 	binder := NewBinder(guard, &nsProber{netns: stack.host, prober: NewRawProber()}, BinderConfig{})
 	gt.Expect(binder.AddInterface(stack.ifindex, Policy{

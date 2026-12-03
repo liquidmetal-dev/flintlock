@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
 	g "github.com/onsi/gomega"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -202,4 +204,42 @@ func TestMacvtap(t *testing.T) {
 	gt.Expect(counters.DropVLAN).To(g.Equal(uint64(1)))
 
 	gt.Expect(guard.Detach(macvtap.ifindex)).To(g.Succeed())
+}
+
+// TestEgressMacvtap checks the egress policy on a macvtap device, after the
+// guard on the egress hook of the device.
+func TestEgressMacvtap(t *testing.T) {
+	guard := loadGuard(t)
+	egress := loadEgressProgram(t)
+	macvtap := newMacvtap(t)
+	gt := g.NewWithT(t)
+
+	gt.Expect(guard.Attach(macvtap.ifindex, InterfaceConfig{MAC: guestMAC, Device: DeviceMacvtap})).To(g.Succeed())
+	gt.Expect(guard.Bind(macvtap.ifindex, netip.MustParseAddr("10.0.0.5"))).To(g.Succeed())
+	gt.Expect(egress.Attach(macvtap.ifindex, DeviceMacvtap, EgressPolicy{
+		Mode:  EgressAllowList,
+		Allow: []EgressRule{{Prefix: netip.MustParsePrefix("10.0.0.1/32"), Ports: []PortRange{udp(53, 53)}}},
+	})).To(g.Succeed())
+
+	result, err := link.QueryPrograms(link.QueryOptions{Target: macvtap.ifindex, Attach: ebpf.AttachTCXEgress})
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(result.Programs).To(g.HaveLen(2))
+
+	guardInfo, err := guard.objs.TapGuard.Info()
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	guardID, _ := guardInfo.ID()
+	gt.Expect(result.Programs[0].ID).To(g.Equal(guardID), "the guard runs first")
+
+	macvtap.send(t, ipv4Frame(guestMAC, "10.0.0.5", "10.0.0.1", 17, udpPayload(40000, 53)))
+	gt.Expect(macvtap.arrived(t, "10.0.0.1")).To(g.BeTrue(), "allowed destination")
+
+	macvtap.send(t, ipv4Frame(guestMAC, "10.0.0.5", "10.0.0.2", 17, udpPayload(40000, 53)))
+	gt.Expect(macvtap.arrived(t, "10.0.0.2")).To(g.BeFalse(), "destination that is not allowed")
+
+	counters, err := egress.Counters(macvtap.ifindex)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(counters.Pass).To(g.Equal(uint64(1)))
+	gt.Expect(counters.DropDenied).To(g.Equal(uint64(1)))
+
+	gt.Expect(egress.Detach(macvtap.ifindex)).To(g.Succeed())
 }

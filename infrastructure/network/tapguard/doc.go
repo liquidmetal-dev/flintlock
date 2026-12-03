@@ -42,7 +42,8 @@
 // only the destinations and ports of its allow rules. Inbound rules let
 // replies of services in the guest reach the peers that may connect to them.
 // Set EgressPolicy.GatewayMAC so that the guest cannot send unicast frames to
-// its neighbours on the bridge.
+// its neighbours on the bridge. On a macvtap device, attach both programs
+// with DeviceMacvtap.
 //
 // The programs must be built with clang. Run hack/scripts/generate-tapguard.sh to
 // regenerate the Go bindings and the object files.
