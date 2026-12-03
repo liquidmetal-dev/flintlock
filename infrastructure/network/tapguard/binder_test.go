@@ -593,3 +593,57 @@ func TestBinder_routedPrefixMustBeMasked(t *testing.T) {
 	g.NewWithT(t).Expect(fixture.binder.AddInterface(ifA, routedPolicy(macA, "", "10.244.1.1/24"))).
 		To(g.MatchError(ErrInvalidPrefix))
 }
+
+func TestBinder_segmentsAreSeparateAddressSpaces(t *testing.T) {
+	fixture := newBinderFixture(t)
+	gt := g.NewWithT(t)
+
+	const ifC = 12
+
+	macC := net.HardwareAddr{0x02, 0, 0, 0, 0, 0x0c}
+
+	tenant := func(mac net.HardwareAddr, segment, group string) Policy {
+		result := routedPolicy(mac, group, "10.244.0.0/16")
+		result.Static = []netip.Addr{netip.MustParseAddr("10.0.0.5")}
+		result.Shared = []netip.Addr{netip.MustParseAddr("10.0.0.100")}
+		result.Segment = segment
+
+		return result
+	}
+
+	// Two tenants with the same node address, VIP and pod network, each in
+	// its own VRF.
+	gt.Expect(fixture.binder.AddInterface(ifA, tenant(macA, "vrf-a", "cluster-a"))).To(g.Succeed())
+	gt.Expect(fixture.binder.AddInterface(ifB, tenant(macB, "vrf-b", "cluster-b"))).To(g.Succeed())
+	gt.Expect(fixture.store.has(ifA, "10.0.0.5")).To(g.BeTrue())
+	gt.Expect(fixture.store.has(ifB, "10.0.0.5")).To(g.BeTrue())
+	gt.Expect(fixture.store.hasPrefix(ifB, "10.244.0.0/16")).To(g.BeTrue())
+
+	// Both can learn the same address.
+	claim := netip.MustParseAddr("10.0.0.6")
+	gt.Expect(fixture.binder.HandleEvent(Event{Ifindex: ifA, Kind: EventClaim, MAC: macA, Addr: claim})).To(g.Succeed())
+	gt.Expect(fixture.binder.HandleEvent(Event{Ifindex: ifB, Kind: EventClaim, MAC: macB, Addr: claim})).To(g.Succeed())
+
+	// Within a segment the checks still apply.
+	same := tenant(macC, "vrf-a", "cluster-c")
+	gt.Expect(fixture.binder.AddInterface(ifC, same)).To(g.MatchError(ErrAddressInUse))
+
+	inVRFA := policy(macC, "10.0.0.0/8")
+	inVRFA.Segment = "vrf-a"
+	gt.Expect(fixture.binder.AddInterface(ifC, inVRFA)).To(g.Succeed())
+	gt.Expect(fixture.binder.HandleEvent(Event{Ifindex: ifC, Kind: EventClaim, MAC: macC, Addr: claim})).
+		To(g.MatchError(ErrAddressInUse))
+	gt.Expect(fixture.binder.HandleEvent(Event{
+		Ifindex: ifC, Kind: EventClaim, MAC: macC, Addr: netip.MustParseAddr("10.244.3.3"),
+	})).To(g.MatchError(ErrAddressInUse))
+
+	// Removing one tenant leaves the other untouched.
+	gt.Expect(fixture.binder.RemoveInterface(ifA)).To(g.Succeed())
+	gt.Expect(fixture.store.has(ifB, "10.0.0.5")).To(g.BeTrue())
+	gt.Expect(fixture.store.has(ifB, "10.0.0.6")).To(g.BeTrue())
+	gt.Expect(fixture.binder.HandleEvent(Event{Ifindex: ifB, Kind: EventClaim, MAC: macB, Addr: claim})).To(g.Succeed())
+
+	stats, err := fixture.binder.Stats(ifB)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(stats.RejectedAddressInUse).To(g.BeZero())
+}

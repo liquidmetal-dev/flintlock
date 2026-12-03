@@ -79,6 +79,10 @@ type Prober interface {
 // a failover needs no new binding. An interface outside the group cannot
 // claim it.
 //
+// Segments are for tenants with their own address space, such as a VRF or a
+// bridge for each tenant. The checks for addresses that are in use apply only
+// within a segment, so two tenants can use the same addresses on one host.
+//
 // Routed prefixes are for a guest that is a router, such as a Kubernetes node
 // whose pods or load balancer addresses are routed to it by the host. The
 // guest sends from any address in them without claiming each one. Use the
@@ -117,6 +121,12 @@ type Policy struct {
 	// routed prefixes, for example the cluster of the microVM. It is needed
 	// when Shared is set.
 	Group string
+	// Segment names the address space of the interface, for example the VRF
+	// or bridge of a tenant. Addresses and routed prefixes are unique within
+	// a segment: interfaces in different segments can use the same addresses
+	// without conflict. The empty segment is one address space for the
+	// host.
+	Segment string
 }
 
 // Binding is an address that is bound to an interface.
@@ -185,10 +195,22 @@ type Binder struct {
 	prober Prober
 	config BinderConfig
 	ifaces map[int]*ifaceState
-	// owners has the interface of each address that is not shared.
-	owners map[netip.Addr]int
-	// shared has the group and the interfaces of each shared address.
-	shared map[netip.Addr]*sharedAddress
+	// owners has the interface of each address that is not shared, in each
+	// segment.
+	owners map[segmentAddr]int
+	// shared has the group and the interfaces of each shared address, in
+	// each segment.
+	shared map[segmentAddr]*sharedAddress
+}
+
+// segmentAddr is an address in the address space of a segment.
+type segmentAddr struct {
+	segment string
+	addr    netip.Addr
+}
+
+func at(state *ifaceState, addr netip.Addr) segmentAddr {
+	return segmentAddr{segment: state.policy.Segment, addr: addr}
 }
 
 type sharedAddress struct {
@@ -220,8 +242,8 @@ func NewBinder(store Store, prober Prober, config BinderConfig) *Binder {
 		prober: prober,
 		config: config,
 		ifaces: map[int]*ifaceState{},
-		owners: map[netip.Addr]int{},
-		shared: map[netip.Addr]*sharedAddress{},
+		owners: map[segmentAddr]int{},
+		shared: map[segmentAddr]*sharedAddress{},
 	}
 }
 
@@ -282,7 +304,7 @@ func (b *Binder) bindRouted(ifindex int, state *ifaceState, prefix netip.Prefix)
 	}
 
 	for other, otherState := range b.ifaces {
-		if b.sameGroup(state, otherState) {
+		if !sameSegment(state, otherState) || b.sameGroup(state, otherState) {
 			continue
 		}
 
@@ -293,15 +315,17 @@ func (b *Binder) bindRouted(ifindex int, state *ifaceState, prefix netip.Prefix)
 		}
 	}
 
-	for addr, owner := range b.owners {
-		if owner != ifindex && prefix.Contains(addr) && !b.sameGroup(state, b.ifaces[owner]) {
-			return fmt.Errorf("%w: %s contains %s of %d", ErrAddressInUse, prefix, addr, owner)
+	for key, owner := range b.owners {
+		if key.segment == state.policy.Segment && owner != ifindex && prefix.Contains(key.addr) &&
+			!b.sameGroup(state, b.ifaces[owner]) {
+			return fmt.Errorf("%w: %s contains %s of %d", ErrAddressInUse, prefix, key.addr, owner)
 		}
 	}
 
-	for addr, holders := range b.shared {
-		if prefix.Contains(addr) && (state.policy.Group == "" || holders.group != state.policy.Group) {
-			return fmt.Errorf("%w: %s contains %s of group %q", ErrAddressInUse, prefix, addr, holders.group)
+	for key, holders := range b.shared {
+		if key.segment == state.policy.Segment && prefix.Contains(key.addr) &&
+			(state.policy.Group == "" || holders.group != state.policy.Group) {
+			return fmt.Errorf("%w: %s contains %s of group %q", ErrAddressInUse, prefix, key.addr, holders.group)
 		}
 	}
 
@@ -314,6 +338,11 @@ func (b *Binder) bindRouted(ifindex int, state *ifaceState, prefix netip.Prefix)
 	return nil
 }
 
+// sameSegment reports if two interfaces share an address space.
+func sameSegment(a, b *ifaceState) bool {
+	return a != nil && b != nil && a.policy.Segment == b.policy.Segment
+}
+
 // sameGroup reports if two interfaces are in the same, named group.
 func (*Binder) sameGroup(a, b *ifaceState) bool {
 	return a != nil && b != nil && a.policy.Group != "" && a.policy.Group == b.policy.Group
@@ -323,7 +352,7 @@ func (*Binder) sameGroup(a, b *ifaceState) bool {
 // routes a prefix with the address, if there is one.
 func (b *Binder) routedElsewhere(ifindex int, state *ifaceState, addr netip.Addr) (int, bool) {
 	for other, otherState := range b.ifaces {
-		if other == ifindex || b.sameGroup(state, otherState) {
+		if other == ifindex || !sameSegment(state, otherState) || b.sameGroup(state, otherState) {
 			continue
 		}
 
@@ -343,7 +372,7 @@ func (b *Binder) bindAssigned(ifindex int, state *ifaceState, addr netip.Addr, s
 		return nil
 	}
 
-	if owner, ok := b.owners[addr]; ok {
+	if owner, ok := b.owners[at(state, addr)]; ok {
 		return fmt.Errorf("%w: %s is bound to %d", ErrAddressInUse, addr, owner)
 	}
 
@@ -351,7 +380,7 @@ func (b *Binder) bindAssigned(ifindex int, state *ifaceState, addr netip.Addr, s
 		return fmt.Errorf("%w: %s is routed to %d", ErrAddressInUse, addr, other)
 	}
 
-	holders, isShared := b.shared[addr]
+	holders, isShared := b.shared[at(state, addr)]
 	if isShared && (!shared || holders.group != state.policy.Group) {
 		return fmt.Errorf("%w: %s is shared by group %q", ErrAddressInUse, addr, holders.group)
 	}
@@ -363,14 +392,14 @@ func (b *Binder) bindAssigned(ifindex int, state *ifaceState, addr netip.Addr, s
 	state.bindings[addr] = &binding{static: true, shared: shared}
 
 	if !shared {
-		b.owners[addr] = ifindex
+		b.owners[at(state, addr)] = ifindex
 
 		return nil
 	}
 
 	if !isShared {
 		holders = &sharedAddress{group: state.policy.Group, ifaces: map[int]bool{}}
-		b.shared[addr] = holders
+		b.shared[at(state, addr)] = holders
 	}
 
 	holders.ifaces[ifindex] = true
@@ -579,7 +608,7 @@ func (b *Binder) claim(ifindex int, state *ifaceState, mac net.HardwareAddr, add
 
 	state.stats.ClaimsAccepted++
 	state.bindings[addr] = &binding{lastClaim: now}
-	b.owners[addr] = ifindex
+	b.owners[at(state, addr)] = ifindex
 	delete(state.probes, addr)
 
 	return nil
@@ -627,7 +656,7 @@ func (b *Binder) probe(ifindex int, state *ifaceState, addr netip.Addr) error {
 // checkAddress checks that an address that is not yet bound to the interface
 // can be bound to it.
 func (b *Binder) checkAddress(ifindex int, state *ifaceState, addr netip.Addr) error {
-	if owner, ok := b.owners[addr]; ok {
+	if owner, ok := b.owners[at(state, addr)]; ok {
 		if owner != ifindex {
 			state.stats.RejectedAddressInUse++
 
@@ -638,7 +667,7 @@ func (b *Binder) checkAddress(ifindex int, state *ifaceState, addr netip.Addr) e
 	}
 
 	// Only the interfaces that list a shared address hold it.
-	if holders, ok := b.shared[addr]; ok {
+	if holders, ok := b.shared[at(state, addr)]; ok {
 		if !holders.ifaces[ifindex] {
 			state.stats.RejectedAddressInUse++
 
@@ -671,15 +700,15 @@ func (b *Binder) checkAddress(ifindex int, state *ifaceState, addr netip.Addr) e
 
 func (b *Binder) unbind(ifindex int, state *ifaceState, addr netip.Addr) error {
 	if bound, ok := state.bindings[addr]; ok && bound.shared {
-		if holders, ok := b.shared[addr]; ok {
+		if holders, ok := b.shared[at(state, addr)]; ok {
 			delete(holders.ifaces, ifindex)
 
 			if len(holders.ifaces) == 0 {
-				delete(b.shared, addr)
+				delete(b.shared, at(state, addr))
 			}
 		}
-	} else {
-		delete(b.owners, addr)
+	} else if b.owners[at(state, addr)] == ifindex {
+		delete(b.owners, at(state, addr))
 	}
 
 	delete(state.bindings, addr)

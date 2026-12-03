@@ -103,6 +103,10 @@ func Load() (*Guard, error) {
 // Attach configures an interface and attaches the program to the tcx hook
 // that sees the frames of the guest: ingress for a tap, egress for a macvtap.
 // The program runs before other tcx programs on the hook.
+//
+// The maps of the program are keyed by ifindex, which is unique only within
+// a network namespace. Keep all interfaces of one Guard in the same network
+// namespace, such as the host namespace.
 func (g *Guard) Attach(ifindex int, config InterfaceConfig) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
