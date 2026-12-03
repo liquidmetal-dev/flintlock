@@ -238,14 +238,9 @@ func (a *Agent) Check(attachment Attachment) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	recorded, ok := a.records[attachment.ID()]
-	if !ok {
-		return fmt.Errorf("%w: %s", ErrNotFound, attachment.Key())
-	}
-
-	run, ok := a.tenants[recorded.Segment]
-	if !ok {
-		return fmt.Errorf("%w: %s", ErrNotFound, attachment.Key())
+	recorded, run, err := a.lookup(attachment)
+	if err != nil {
+		return err
 	}
 
 	return run.tenant.Check(recorded.HostIfindex)
@@ -323,6 +318,172 @@ func (a *Agent) removeOrphanPins() error {
 	return errors.Join(errs...)
 }
 
+// Update changes the policy of a live attachment and records the change.
+// Every part is checked before any part is applied; if applying a part or
+// writing the record fails, the parts already applied are undone.
+func (a *Agent) Update(attachment Attachment, update Update) error {
+	if err := attachment.validateKey(); err != nil {
+		return err
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	recorded, run, err := a.lookup(attachment)
+	if err != nil {
+		return err
+	}
+
+	next := recorded
+	ifindex := recorded.HostIfindex
+	binder := run.tenant.Binder()
+
+	var egress, previousEgress *tapguard.EgressPolicy
+
+	if update.Egress != nil {
+		if recorded.Egress == nil {
+			return fmt.Errorf("%w: %s has no egress program; DEL and ADD it with one",
+				errInvalidAttachment, attachment.Key())
+		}
+
+		policy, err := update.Egress.policy()
+		if err == nil {
+			err = policy.Validate()
+		}
+
+		if err != nil {
+			return err
+		}
+
+		previous, err := recorded.Egress.policy()
+		if err != nil {
+			return err
+		}
+
+		egress, previousEgress = &policy, &previous
+		next.Egress = update.Egress
+	}
+
+	var undo []func() error
+
+	rollback := func(err error) error {
+		for i := len(undo) - 1; i >= 0; i-- {
+			err = errors.Join(err, undo[i]())
+		}
+
+		return err
+	}
+
+	if update.Routed != nil {
+		previous := binder.Routed(ifindex)
+		if err := binder.SetRouted(ifindex, *update.Routed); err != nil {
+			return rollback(err)
+		}
+
+		undo = append(undo, func() error { return binder.SetRouted(ifindex, previous) })
+		next.Policy.Routed = *update.Routed
+	}
+
+	if update.Shared != nil {
+		previous := recorded.Policy.Shared
+		if err := binder.SetShared(ifindex, *update.Shared); err != nil {
+			return rollback(err)
+		}
+
+		undo = append(undo, func() error { return binder.SetShared(ifindex, previous) })
+		next.Policy.Shared = *update.Shared
+	}
+
+	if egress != nil {
+		if err := run.tenant.UpdateEgress(ifindex, *egress); err != nil {
+			return rollback(err)
+		}
+
+		undo = append(undo, func() error { return run.tenant.UpdateEgress(ifindex, *previousEgress) })
+	}
+
+	if update.Paused != nil && *update.Paused != recorded.Paused {
+		apply, revert := binder.Pause, binder.Resume
+		if !*update.Paused {
+			apply, revert = binder.Resume, binder.Pause
+		}
+
+		if err := apply(ifindex); err != nil {
+			return rollback(err)
+		}
+
+		undo = append(undo, func() error { return revert(ifindex) })
+		next.Paused = *update.Paused
+	}
+
+	if err := a.writeRecord(next); err != nil {
+		return rollback(err)
+	}
+
+	a.records[next.ID()] = next
+
+	return nil
+}
+
+// State returns the state of an attachment.
+func (a *Agent) State(attachment Attachment) (*State, error) {
+	if err := attachment.validateKey(); err != nil {
+		return nil, err
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	recorded, run, err := a.lookup(attachment)
+	if err != nil {
+		return nil, err
+	}
+
+	ifindex := recorded.HostIfindex
+	binder := run.tenant.Binder()
+	state := &State{Attachment: recorded, Routed: binder.Routed(ifindex)}
+
+	for _, binding := range binder.Bindings(ifindex) {
+		state.Bindings = append(state.Bindings, Binding{
+			Addr: binding.Addr, Static: binding.Static, Shared: binding.Shared, LastClaim: binding.LastClaim,
+		})
+	}
+
+	if state.Stats, err = binder.Stats(ifindex); err != nil {
+		return nil, err
+	}
+
+	if state.Counters, err = run.tenant.Counters(ifindex); err != nil {
+		return nil, err
+	}
+
+	if recorded.Egress != nil {
+		counters, err := run.tenant.EgressCounters(ifindex)
+		if err != nil {
+			return nil, err
+		}
+
+		state.Egress = &counters
+	}
+
+	return state, nil
+}
+
+// lookup returns the record and the tenant of an attachment.
+func (a *Agent) lookup(attachment Attachment) (Attachment, *tenantRun, error) {
+	recorded, ok := a.records[attachment.ID()]
+	if !ok {
+		return Attachment{}, nil, fmt.Errorf("%w: %s", ErrNotFound, attachment.Key())
+	}
+
+	run, ok := a.tenants[recorded.Segment]
+	if !ok {
+		return Attachment{}, nil, fmt.Errorf("%w: %s", ErrNotFound, attachment.Key())
+	}
+
+	return recorded, run, nil
+}
+
 // Status reports whether the agent can guard new attachments.
 func (a *Agent) Status() error {
 	return tapguard.Supported()
@@ -361,7 +522,15 @@ func (a *Agent) attach(attachment Attachment) error {
 		return err
 	}
 
-	return run.tenant.AddGuest(attachment.ID(), attachment.HostIfindex, config)
+	if err := run.tenant.AddGuest(attachment.ID(), attachment.HostIfindex, config); err != nil {
+		return err
+	}
+
+	if attachment.Paused {
+		return run.tenant.Binder().Pause(attachment.HostIfindex)
+	}
+
+	return nil
 }
 
 // detach removes the guest of an attachment from its tenant.

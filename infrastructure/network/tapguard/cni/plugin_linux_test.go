@@ -698,3 +698,131 @@ func TestPlugin_gcAndStatus(t *testing.T) {
 	gt.Expect(errors.As(err, &cniErr)).To(g.BeTrue())
 	gt.Expect(cniErr.Code).To(g.Equal(types.ErrPluginNotAvailable))
 }
+
+// TestAgent_update checks that the policy of a live attachment changes
+// through the agent: the egress policy, routed prefixes and shared
+// addresses take effect on traffic at once, a bad update changes nothing,
+// and the agent applies the updated policy again after a restart.
+func TestAgent_update(t *testing.T) {
+	if !inOwnNetns(t) {
+		return
+	}
+
+	gt := g.NewWithT(t)
+	e := newEnv(t)
+
+	// The guest has its node address, a VIP and a pod address. The host
+	// routes the pod prefix to the guest.
+	gt.Expect(inNetns(e.sandbox, func() error {
+		eth0, err := netlink.LinkByName("eth0")
+		if err != nil {
+			return err
+		}
+
+		for _, cidr := range []string{"10.0.0.5/24", "10.0.0.100/24"} {
+			if err := addAddress(eth0, cidr); err != nil {
+				return err
+			}
+		}
+
+		loopback, err := netlink.LinkByName("lo")
+		if err != nil {
+			return err
+		}
+
+		if err := addAddress(loopback, "10.244.1.7/32"); err != nil {
+			return err
+		}
+
+		return netlink.LinkSetUp(loopback)
+	})).To(g.Succeed())
+
+	gt.Expect(netlink.RouteAdd(&netlink.Route{
+		LinkIndex: e.hostLink.Attrs().Index,
+		Dst:       &net.IPNet{IP: net.IPv4(10, 244, 1, 0), Mask: net.CIDRMask(24, 32)},
+		Gw:        net.IPv4(10, 0, 0, 5),
+	})).To(g.Succeed())
+
+	stop := e.startAgent()
+
+	args := e.args("node-1", []string{"10.0.0.5/24"}, map[string]any{
+		"policy": map[string]any{"group": "cluster-a"},
+		"egress": map[string]any{"mode": "none"},
+	})
+	_, err := Add(args)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+
+	conf, err := parse(args.StdinData)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+
+	key := conf.attachment(args)
+	update := func(change agent.Update) error {
+		return agent.Call(e.socket, agent.Request{Op: agent.OpUpdate, Attachment: key, Update: &change})
+	}
+
+	state := func() *agent.State {
+		response, err := agent.Query(e.socket, agent.Request{Op: agent.OpState, Attachment: key})
+		gt.Expect(err).NotTo(g.HaveOccurred())
+
+		return response.State
+	}
+
+	// Egress mode none: nothing leaves.
+	gt.Expect(e.sends("10.0.0.5")).To(g.BeFalse(), "egress none")
+
+	allowSubnet := &agent.Egress{Mode: "egress-allow-list", Allow: []agent.Rule{{Prefix: netip.MustParsePrefix("10.0.0.0/24")}}}
+	gt.Expect(update(agent.Update{Egress: allowSubnet})).To(g.Succeed())
+	gt.Expect(e.sends("10.0.0.5")).To(g.BeTrue(), "egress allowed to the subnet")
+
+	// Routed prefixes and shared addresses take effect at once.
+	gt.Expect(e.sends("10.244.1.7")).To(g.BeFalse(), "pod address before it is routed")
+	gt.Expect(e.sends("10.0.0.100")).To(g.BeFalse(), "VIP before it is shared")
+
+	routed := []netip.Prefix{netip.MustParsePrefix("10.244.1.0/24")}
+	shared := []netip.Addr{netip.MustParseAddr("10.0.0.100")}
+	gt.Expect(update(agent.Update{Routed: &routed, Shared: &shared})).To(g.Succeed())
+	gt.Expect(e.sends("10.244.1.7")).To(g.BeTrue(), "routed pod address")
+	gt.Expect(e.sends("10.0.0.100")).To(g.BeTrue(), "shared VIP")
+
+	// A bad update changes nothing, including the parts that were valid.
+	badRouted := []netip.Prefix{netip.MustParsePrefix("10.244.2.0/24")}
+	gt.Expect(update(agent.Update{Routed: &badRouted, Egress: &agent.Egress{Mode: "allow-everything"}})).
+		NotTo(g.Succeed())
+	gt.Expect(state().Routed).To(g.ConsistOf(routed))
+	gt.Expect(e.sends("10.244.1.7")).To(g.BeTrue())
+
+	// Pause, and read the state.
+	paused := true
+	gt.Expect(update(agent.Update{Paused: &paused})).To(g.Succeed())
+
+	current := state()
+	gt.Expect(current.Attachment.Paused).To(g.BeTrue())
+	gt.Expect(current.Routed).To(g.ConsistOf(routed))
+	gt.Expect(current.Bindings).To(g.ContainElement(g.SatisfyAll(
+		g.HaveField("Addr", netip.MustParseAddr("10.0.0.100")), g.HaveField("Shared", true),
+	)))
+	gt.Expect(current.Counters.Pass).NotTo(g.BeZero())
+	gt.Expect(current.Egress).NotTo(g.BeNil())
+	gt.Expect(current.Egress.DropNone).NotTo(g.BeZero())
+
+	// A new agent applies the updated policy, not the one of the ADD.
+	stop()
+	e.startAgent()
+
+	current = state()
+	gt.Expect(current.Attachment.Paused).To(g.BeTrue())
+	gt.Expect(current.Routed).To(g.ConsistOf(routed))
+	gt.Expect(e.sends("10.244.1.7")).To(g.BeTrue(), "routed pod address after a restart")
+	gt.Expect(e.sends("10.0.0.100")).To(g.BeTrue(), "shared VIP after a restart")
+
+	// Unknown attachments and missing updates are errors.
+	gt.Expect(agent.Call(e.socket, agent.Request{Op: agent.OpUpdate, Attachment: key})).NotTo(g.Succeed())
+
+	unknown := key
+	unknown.ContainerID = "nobody"
+	gt.Expect(updateAttachment(e.socket, unknown, agent.Update{Paused: &paused})).To(g.MatchError(g.ContainSubstring("not known")))
+}
+
+func updateAttachment(socket string, attachment agent.Attachment, change agent.Update) error {
+	return agent.Call(socket, agent.Request{Op: agent.OpUpdate, Attachment: attachment, Update: &change})
+}

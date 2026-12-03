@@ -99,6 +99,12 @@ func daemon(args []string) error {
 		return fmt.Errorf("listening on %s: %w", *socket, err)
 	}
 
+	// The socket changes the policies of every tenant, so only root may use
+	// it.
+	if err := os.Chmod(*socket, 0o600); err != nil {
+		return errors.Join(fmt.Errorf("restricting socket: %w", err), listener.Close())
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 

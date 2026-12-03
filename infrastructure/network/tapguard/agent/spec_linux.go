@@ -34,6 +34,9 @@ type Attachment struct {
 	MAC    string  `json:"mac,omitempty"`
 	Policy Policy  `json:"policy"`
 	Egress *Egress `json:"egress,omitempty"`
+	// Paused stops probes and expiry of learned addresses, while the
+	// microVM is paused or snapshotted.
+	Paused bool `json:"paused,omitempty"`
 }
 
 // Policy is the address policy of an attachment. See tapguard.Policy.
