@@ -31,6 +31,10 @@
 // each interface (see Stats), and the program counts its verdicts (see
 // Guard.Counters).
 //
+// The guard also works on a macvtap device, which Cloud Hypervisor can use
+// instead of a tap. The frames of the guest leave a macvtap device through its
+// egress hook, so set InterfaceConfig.Device to DeviceMacvtap.
+//
 // The program must be built with clang. Run hack/scripts/generate-tapguard.sh to
 // regenerate the Go bindings and the object files.
 package tapguard

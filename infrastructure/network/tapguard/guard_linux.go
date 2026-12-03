@@ -27,6 +27,35 @@ var (
 	errInvalidMAC  = errors.New("tapguard: MAC address must have 6 bytes")
 )
 
+// Device is the kind of host device behind a guest interface. It decides the
+// tcx hook that sees the frames of the guest.
+type Device uint8
+
+const (
+	// DeviceTap is a tap device. The frames of the guest arrive on its
+	// ingress hook.
+	DeviceTap Device = iota
+	// DeviceMacvtap is a macvtap device, as Cloud Hypervisor can use. The
+	// frames of the guest leave through its egress hook.
+	//
+	// The macvtap device is also a host interface, and what the host sends
+	// through it passes the same hook. Disable IPv6 on it, so that the host
+	// does not send its own neighbour discovery and MLD as the guest.
+	//
+	// A probe that the host sends on a macvtap device leaves through the
+	// lower device instead of reaching the guest, so RawProber does not
+	// work. Give a guest on a macvtap device static addresses.
+	DeviceMacvtap
+)
+
+func (d Device) attachType() ebpf.AttachType {
+	if d == DeviceMacvtap {
+		return ebpf.AttachTCXEgress
+	}
+
+	return ebpf.AttachTCXIngress
+}
+
 // InterfaceConfig configures the guard for one interface.
 type InterfaceConfig struct {
 	// MAC is the MAC address assigned to the guest.
@@ -34,6 +63,8 @@ type InterfaceConfig struct {
 	// EventBudget is the number of events per second that the guest can
 	// cause. Zero means DefaultEventBudget.
 	EventBudget uint16
+	// Device is the kind of the host device. The default is DeviceTap.
+	Device Device
 }
 
 // Counters are the packet counters of one interface.
@@ -69,8 +100,9 @@ func Load() (*Guard, error) {
 	return guard, nil
 }
 
-// Attach configures an interface and attaches the program to its tcx
-// ingress hook. The program runs before other tcx programs on the hook.
+// Attach configures an interface and attaches the program to the tcx hook
+// that sees the frames of the guest: ingress for a tap, egress for a macvtap.
+// The program runs before other tcx programs on the hook.
 func (g *Guard) Attach(ifindex int, config InterfaceConfig) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -86,12 +118,12 @@ func (g *Guard) Attach(ifindex int, config InterfaceConfig) error {
 	tcx, err := link.AttachTCX(link.TCXOptions{
 		Interface: ifindex,
 		Program:   g.objs.TapGuard,
-		Attach:    ebpf.AttachTCXIngress,
+		Attach:    config.Device.attachType(),
 		Anchor:    link.Head(),
 	})
 	if err != nil {
 		return errors.Join(
-			fmt.Errorf("attaching tcx ingress to %d: %w", ifindex, err),
+			fmt.Errorf("attaching tcx to %d: %w", ifindex, err),
 			g.deleteState(ifindex),
 		)
 	}
