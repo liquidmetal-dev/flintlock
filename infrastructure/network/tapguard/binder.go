@@ -45,6 +45,8 @@ var (
 	ErrTooManyAddresses = errors.New("tapguard: too many addresses for the interface")
 	// ErrNoMAC is returned for a policy without a MAC address.
 	ErrNoMAC = errors.New("tapguard: policy has no MAC address")
+	// ErrNoGroup is returned for a policy with shared addresses and no group.
+	ErrNoGroup = errors.New("tapguard: policy has shared addresses but no group")
 )
 
 // Store holds the bindings that the eBPF program enforces.
@@ -65,6 +67,12 @@ type Prober interface {
 // Use this when flintlock or the layer above it assigns the addresses, for
 // example for short-lived sandboxes, where the delay of learning on first
 // contact matters.
+//
+// Shared addresses are for a virtual IP that moves between the microVMs of
+// one cluster, such as the endpoint of a Kubernetes control plane. Every
+// interface of the group that lists the address can send from it at once, so
+// a failover needs no new binding. An interface outside the group cannot
+// claim it.
 type Policy struct {
 	// MAC is the MAC address assigned to the guest.
 	MAC net.HardwareAddr
@@ -78,12 +86,20 @@ type Policy struct {
 	// Static are addresses that are bound when the interface is added. They
 	// are not probed and do not expire.
 	Static []netip.Addr
+	// Shared are addresses that are bound when the interface is added, like
+	// static addresses, and that other interfaces of the same Group can hold
+	// at the same time. They do not count towards MaxPerFamily.
+	Shared []netip.Addr
+	// Group names the interfaces that can share addresses, for example the
+	// cluster of the microVM. It is needed when Shared is set.
+	Group string
 }
 
 // Binding is an address that is bound to an interface.
 type Binding struct {
 	Addr      netip.Addr
 	Static    bool
+	Shared    bool
 	LastClaim time.Time
 }
 
@@ -122,6 +138,7 @@ type BinderConfig struct {
 
 type binding struct {
 	static    bool
+	shared    bool
 	lastClaim time.Time
 	lastProbe time.Time
 }
@@ -143,7 +160,15 @@ type Binder struct {
 	prober Prober
 	config BinderConfig
 	ifaces map[int]*ifaceState
+	// owners has the interface of each address that is not shared.
 	owners map[netip.Addr]int
+	// shared has the group and the interfaces of each shared address.
+	shared map[netip.Addr]*sharedAddress
+}
+
+type sharedAddress struct {
+	group  string
+	ifaces map[int]bool
 }
 
 // NewBinder returns a Binder that writes bindings to store and sends probes
@@ -171,6 +196,7 @@ func NewBinder(store Store, prober Prober, config BinderConfig) *Binder {
 		config: config,
 		ifaces: map[int]*ifaceState{},
 		owners: map[netip.Addr]int{},
+		shared: map[netip.Addr]*sharedAddress{},
 	}
 }
 
@@ -187,6 +213,10 @@ func (b *Binder) AddInterface(ifindex int, policy Policy) error {
 		return ErrNoMAC
 	}
 
+	if len(policy.Shared) > 0 && policy.Group == "" {
+		return ErrNoGroup
+	}
+
 	if policy.MaxPerFamily <= 0 {
 		policy.MaxPerFamily = DefaultMaxPerFamily
 	}
@@ -198,26 +228,55 @@ func (b *Binder) AddInterface(ifindex int, policy Policy) error {
 	}
 
 	for _, addr := range policy.Static {
-		addr = addr.Unmap()
-		if owner, ok := b.owners[addr]; ok {
-			return errors.Join(
-				fmt.Errorf("%w: %s is bound to %d", ErrAddressInUse, addr, owner),
-				b.unbindAll(ifindex, state),
-			)
+		if err := b.bindAssigned(ifindex, state, addr.Unmap(), false); err != nil {
+			return errors.Join(err, b.unbindAll(ifindex, state))
 		}
+	}
 
-		if err := b.store.Bind(ifindex, addr); err != nil {
-			return errors.Join(
-				fmt.Errorf("binding static address %s: %w", addr, err),
-				b.unbindAll(ifindex, state),
-			)
+	for _, addr := range policy.Shared {
+		if err := b.bindAssigned(ifindex, state, addr.Unmap(), true); err != nil {
+			return errors.Join(err, b.unbindAll(ifindex, state))
 		}
-
-		state.bindings[addr] = &binding{static: true}
-		b.owners[addr] = ifindex
 	}
 
 	b.ifaces[ifindex] = state
+
+	return nil
+}
+
+// bindAssigned binds a static or shared address of a new interface.
+func (b *Binder) bindAssigned(ifindex int, state *ifaceState, addr netip.Addr, shared bool) error {
+	if _, ok := state.bindings[addr]; ok {
+		return nil
+	}
+
+	if owner, ok := b.owners[addr]; ok {
+		return fmt.Errorf("%w: %s is bound to %d", ErrAddressInUse, addr, owner)
+	}
+
+	holders, isShared := b.shared[addr]
+	if isShared && (!shared || holders.group != state.policy.Group) {
+		return fmt.Errorf("%w: %s is shared by group %q", ErrAddressInUse, addr, holders.group)
+	}
+
+	if err := b.store.Bind(ifindex, addr); err != nil {
+		return fmt.Errorf("binding address %s: %w", addr, err)
+	}
+
+	state.bindings[addr] = &binding{static: true, shared: shared}
+
+	if !shared {
+		b.owners[addr] = ifindex
+
+		return nil
+	}
+
+	if !isShared {
+		holders = &sharedAddress{group: state.policy.Group, ifaces: map[int]bool{}}
+		b.shared[addr] = holders
+	}
+
+	holders.ifaces[ifindex] = true
 
 	return nil
 }
@@ -372,7 +431,9 @@ func (b *Binder) Bindings(ifindex int) []Binding {
 
 	result := make([]Binding, 0, len(state.bindings))
 	for addr, bound := range state.bindings {
-		result = append(result, Binding{Addr: addr, Static: bound.static, LastClaim: bound.lastClaim})
+		result = append(result, Binding{
+			Addr: addr, Static: bound.static, Shared: bound.shared, LastClaim: bound.lastClaim,
+		})
 	}
 
 	sort.Slice(result, func(i, j int) bool { return result[i].Addr.Less(result[j].Addr) })
@@ -466,6 +527,17 @@ func (b *Binder) checkAddress(ifindex int, state *ifaceState, addr netip.Addr) e
 		return nil
 	}
 
+	// Only the interfaces that list a shared address hold it.
+	if holders, ok := b.shared[addr]; ok {
+		if !holders.ifaces[ifindex] {
+			state.stats.RejectedAddressInUse++
+
+			return fmt.Errorf("%w: %s is shared by group %q", ErrAddressInUse, addr, holders.group)
+		}
+
+		return nil
+	}
+
 	if !inPrefixes(addr, state.policy.Prefixes) {
 		state.stats.RejectedOutsidePrefixes++
 
@@ -482,8 +554,19 @@ func (b *Binder) checkAddress(ifindex int, state *ifaceState, addr netip.Addr) e
 }
 
 func (b *Binder) unbind(ifindex int, state *ifaceState, addr netip.Addr) error {
+	if bound, ok := state.bindings[addr]; ok && bound.shared {
+		if holders, ok := b.shared[addr]; ok {
+			delete(holders.ifaces, ifindex)
+
+			if len(holders.ifaces) == 0 {
+				delete(b.shared, addr)
+			}
+		}
+	} else {
+		delete(b.owners, addr)
+	}
+
 	delete(state.bindings, addr)
-	delete(b.owners, addr)
 
 	if err := b.store.Unbind(ifindex, addr); err != nil {
 		state.stats.StoreErrors++
@@ -519,8 +602,8 @@ func inPrefixes(addr netip.Addr, prefixes []netip.Prefix) bool {
 func countFamily(state *ifaceState, ipv4 bool) int {
 	count := 0
 
-	for addr := range state.bindings {
-		if addr.Is4() == ipv4 {
+	for addr, bound := range state.bindings {
+		if !bound.shared && addr.Is4() == ipv4 {
 			count++
 		}
 	}

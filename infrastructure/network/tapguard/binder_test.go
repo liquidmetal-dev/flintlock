@@ -1,6 +1,7 @@
 package tapguard
 
 import (
+	"bytes"
 	"errors"
 	"net"
 	"net/netip"
@@ -379,4 +380,116 @@ func TestBinder_stats(t *testing.T) {
 
 	_, err = f.binder.Stats(ifB)
 	gt.Expect(err).To(g.MatchError(ErrUnknownInterface))
+}
+
+func TestBinder_sharedAddressWithinGroup(t *testing.T) {
+	fixture := newBinderFixture(t)
+	gt := g.NewWithT(t)
+
+	vip := netip.MustParseAddr("10.0.0.100")
+	shared := func(mac net.HardwareAddr) Policy {
+		result := policy(mac, "10.0.0.0/24")
+		result.Static = []netip.Addr{netip.MustParseAddr("10.0.0.5")}
+		result.Shared = []netip.Addr{vip}
+		result.Group = "cluster-a"
+
+		if bytes.Equal(mac, macB) {
+			result.Static = []netip.Addr{netip.MustParseAddr("10.0.0.6")}
+		}
+
+		return result
+	}
+
+	gt.Expect(fixture.binder.AddInterface(ifA, shared(macA))).To(g.Succeed())
+	gt.Expect(fixture.binder.AddInterface(ifB, shared(macB))).To(g.Succeed())
+
+	// Both interfaces can send from the VIP at once, so a failover needs no
+	// new binding.
+	gt.Expect(fixture.store.has(ifA, "10.0.0.100")).To(g.BeTrue())
+	gt.Expect(fixture.store.has(ifB, "10.0.0.100")).To(g.BeTrue())
+	gt.Expect(fixture.binder.HandleEvent(Event{Ifindex: ifB, Kind: EventClaim, MAC: macB, Addr: vip})).To(g.Succeed())
+	gt.Expect(fixture.binder.Bindings(ifB)).To(g.ContainElement(g.And(
+		g.HaveField("Addr", vip), g.HaveField("Static", true), g.HaveField("Shared", true),
+	)))
+
+	// Shared addresses do not expire and are not probed.
+	fixture.clock.Advance(time.Hour)
+	gt.Expect(fixture.binder.Refresh()).To(g.Succeed())
+	gt.Expect(fixture.store.has(ifB, "10.0.0.100")).To(g.BeTrue())
+	gt.Expect(fixture.prober.probes).To(g.BeEmpty())
+
+	// A shared address does not count towards the limit of addresses.
+	gt.Expect(fixture.binder.HandleEvent(Event{
+		Ifindex: ifA, Kind: EventClaim, MAC: macA, Addr: netip.MustParseAddr("10.0.0.7"),
+	})).To(g.Succeed())
+
+	// The address stays bound to B when A goes, and is free when both go.
+	gt.Expect(fixture.binder.RemoveInterface(ifA)).To(g.Succeed())
+	gt.Expect(fixture.store.has(ifA, "10.0.0.100")).To(g.BeFalse())
+	gt.Expect(fixture.store.has(ifB, "10.0.0.100")).To(g.BeTrue())
+
+	gt.Expect(fixture.binder.RemoveInterface(ifB)).To(g.Succeed())
+	gt.Expect(fixture.binder.AddInterface(ifA, policy(macA, "10.0.0.0/24"))).To(g.Succeed())
+	gt.Expect(fixture.binder.HandleEvent(Event{Ifindex: ifA, Kind: EventClaim, MAC: macA, Addr: vip})).To(g.Succeed())
+	gt.Expect(fixture.store.has(ifA, "10.0.0.100")).To(g.BeTrue())
+}
+
+func TestBinder_sharedAddressOutsideGroup(t *testing.T) {
+	fixture := newBinderFixture(t)
+	gt := g.NewWithT(t)
+
+	vip := netip.MustParseAddr("10.0.0.100")
+	const ifC = 12
+
+	owner := policy(macA, "10.0.0.0/24")
+	owner.Shared = []netip.Addr{vip}
+	owner.Group = "cluster-a"
+	gt.Expect(fixture.binder.AddInterface(ifA, owner)).To(g.Succeed())
+
+	// Another group cannot share the address.
+	other := policy(macB, "10.0.0.0/24")
+	other.Shared = []netip.Addr{vip}
+	other.Group = "cluster-b"
+	gt.Expect(fixture.binder.AddInterface(ifB, other)).To(g.MatchError(ErrAddressInUse))
+	gt.Expect(fixture.store.has(ifB, "10.0.0.100")).To(g.BeFalse())
+
+	// An interface that does not list the address cannot claim it, even
+	// inside its prefixes and in the same group.
+	sameGroup := policy(macB, "10.0.0.0/24")
+	sameGroup.Group = "cluster-a"
+	gt.Expect(fixture.binder.AddInterface(ifB, sameGroup)).To(g.Succeed())
+	gt.Expect(fixture.binder.HandleEvent(Event{Ifindex: ifB, Kind: EventClaim, MAC: macB, Addr: vip})).
+		To(g.MatchError(ErrAddressInUse))
+
+	// Nor can it be a static address of another interface.
+	static := policy(net.HardwareAddr{0x02, 0, 0, 0, 0, 0x0c})
+	static.Static = []netip.Addr{vip}
+	gt.Expect(fixture.binder.AddInterface(ifC, static)).To(g.MatchError(ErrAddressInUse))
+
+	stats, err := fixture.binder.Stats(ifB)
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	gt.Expect(stats.RejectedAddressInUse).To(g.Equal(uint64(1)))
+}
+
+func TestBinder_sharedAddressNeedsGroup(t *testing.T) {
+	fixture := newBinderFixture(t)
+
+	withoutGroup := policy(macA)
+	withoutGroup.Shared = []netip.Addr{netip.MustParseAddr("10.0.0.100")}
+
+	g.NewWithT(t).Expect(fixture.binder.AddInterface(ifA, withoutGroup)).To(g.MatchError(ErrNoGroup))
+}
+
+func TestBinder_sharedAddressCannotTakeExclusiveAddress(t *testing.T) {
+	fixture := newBinderFixture(t)
+	gt := g.NewWithT(t)
+
+	exclusive := policy(macA)
+	exclusive.Static = []netip.Addr{netip.MustParseAddr("10.0.0.100")}
+	gt.Expect(fixture.binder.AddInterface(ifA, exclusive)).To(g.Succeed())
+
+	shared := policy(macB)
+	shared.Shared = []netip.Addr{netip.MustParseAddr("10.0.0.100")}
+	shared.Group = "cluster-a"
+	gt.Expect(fixture.binder.AddInterface(ifB, shared)).To(g.MatchError(ErrAddressInUse))
 }
