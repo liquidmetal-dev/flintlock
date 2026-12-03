@@ -54,7 +54,13 @@ func createTap(t *testing.T, name string) *tapFixture {
 func newTenant(t *testing.T, segment string) *Tenant {
 	t.Helper()
 
-	tenant, err := NewTenant(segment, nil, BinderConfig{})
+	return openTenant(t, TenantConfig{Segment: segment})
+}
+
+func openTenant(t *testing.T, config TenantConfig) *Tenant {
+	t.Helper()
+
+	tenant, err := NewTenant(config, nil)
 	if errors.Is(err, ebpf.ErrNotSupported) {
 		t.Skipf("kernel does not support the program: %v", err)
 	}
@@ -188,6 +194,6 @@ func TestTenant_removeGuest(t *testing.T) {
 }
 
 func TestTenant_invalidNames(t *testing.T) {
-	_, err := NewTenant("../etc", nil, BinderConfig{})
+	_, err := NewTenant(TenantConfig{Segment: "../etc"}, nil)
 	g.NewWithT(t).Expect(err).To(g.MatchError(ErrInvalidName))
 }

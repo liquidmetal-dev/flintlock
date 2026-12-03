@@ -81,9 +81,10 @@ type Counters struct {
 
 // Guard owns the eBPF objects and the tcx links of the tap guard.
 type Guard struct {
-	mu    sync.Mutex
-	objs  tapguardObjects
-	links map[int]link.Link
+	mu      sync.Mutex
+	objs    tapguardObjects
+	links   map[int]link.Link
+	pinPath string
 }
 
 // LoadOptions configures an instance of the guard program. The zero value
@@ -98,6 +99,13 @@ type LoadOptions struct {
 	// Events is a ring buffer that the instance uses instead of its own, so
 	// that the instances of a tenant share one. See NewEventsMap.
 	Events *ebpf.Map
+	// PinPath is a directory in a bpffs where the maps and the link of the
+	// instance are pinned. Maps that are already pinned there are reused,
+	// and Attach adopts a link that is already pinned there. A pinned
+	// instance keeps filtering when the process that loaded it exits. Use
+	// one directory for each instance, and one interface for each pinned
+	// instance.
+	PinPath string
 }
 
 // Load loads one instance of the eBPF program and maps for the whole host.
@@ -132,7 +140,12 @@ func LoadWithOptions(opts LoadOptions) (*Guard, error) {
 		collection.MapReplacements = map[string]*ebpf.Map{"events": opts.Events}
 	}
 
-	guard := &Guard{links: map[int]link.Link{}}
+	if opts.PinPath != "" {
+		pinMaps(spec, collection.MapReplacements)
+		collection.Maps.PinPath = opts.PinPath
+	}
+
+	guard := &Guard{links: map[int]link.Link{}, pinPath: opts.PinPath}
 	if err := spec.LoadAndAssign(&guard.objs, collection); err != nil {
 		return nil, fmt.Errorf("loading tapguard objects: %w", err)
 	}
@@ -171,6 +184,13 @@ func (g *Guard) Attach(ifindex int, config InterfaceConfig) error {
 		return fmt.Errorf("%w: %d", ErrAlreadyAttached, ifindex)
 	}
 
+	if g.pinPath != "" {
+		adopted, err := g.adopt(ifindex, config)
+		if adopted || err != nil {
+			return err
+		}
+	}
+
 	if err := g.configure(ifindex, config); err != nil {
 		return err
 	}
@@ -188,9 +208,44 @@ func (g *Guard) Attach(ifindex int, config InterfaceConfig) error {
 		)
 	}
 
+	if g.pinPath != "" {
+		if err := pinLink(g.pinPath, tcx); err != nil {
+			return errors.Join(err, tcx.Close(), g.deleteState(ifindex))
+		}
+	}
+
 	g.links[ifindex] = tcx
 
 	return nil
+}
+
+// adopt takes over the link that is pinned for the instance, with the state
+// in the pinned maps, after a restart. The link stays attached throughout,
+// and the counters and bindings are kept. It reports false when there is
+// no link to adopt.
+func (g *Guard) adopt(ifindex int, config InterfaceConfig) (bool, error) {
+	pinned, stale, err := adoptPinnedLink(g.pinPath, ifindex, config.Device.attachType())
+	if err != nil {
+		return false, err
+	}
+
+	if stale != 0 {
+		if err := g.deleteState(stale); err != nil {
+			return false, err
+		}
+	}
+
+	if pinned == nil {
+		return false, nil
+	}
+
+	if err := g.writeConfig(ifindex, config, true); err != nil {
+		return false, errors.Join(err, pinned.Close())
+	}
+
+	g.links[ifindex] = pinned
+
+	return true, nil
 }
 
 // Detach detaches the program from an interface and removes the
@@ -207,6 +262,14 @@ func (g *Guard) Detach(ifindex int) error {
 	delete(g.links, ifindex)
 
 	var errs []error
+
+	// A pinned link stays attached until its pin is removed.
+	if g.pinPath != "" {
+		if err := tcx.Unpin(); err != nil {
+			errs = append(errs, fmt.Errorf("unpinning link of %d: %w", ifindex, err))
+		}
+	}
+
 	if err := tcx.Close(); err != nil {
 		errs = append(errs, fmt.Errorf("detaching from %d: %w", ifindex, err))
 	}
@@ -297,8 +360,10 @@ func (g *Guard) NewEventReader() (*EventReader, error) {
 	return &EventReader{reader: reader}, nil
 }
 
-// Close detaches the program from all interfaces and releases the eBPF
-// objects.
+// Close releases the eBPF objects. The program is detached from interfaces
+// whose links are not pinned. Pinned links stay attached and pinned maps
+// keep their state, so that a later instance with the same PinPath adopts
+// them.
 func (g *Guard) Close() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -322,6 +387,12 @@ func (g *Guard) Close() error {
 
 // configure writes the configuration and zero counters of an interface.
 func (g *Guard) configure(ifindex int, config InterfaceConfig) error {
+	return g.writeConfig(ifindex, config, false)
+}
+
+// writeConfig writes the configuration of an interface. It creates zero
+// counters, or keeps existing counters when keep is set.
+func (g *Guard) writeConfig(ifindex int, config InterfaceConfig, keep bool) error {
 	if len(config.MAC) != 6 {
 		return errInvalidMAC
 	}
@@ -332,9 +403,12 @@ func (g *Guard) configure(ifindex int, config InterfaceConfig) error {
 
 	key := uint32(ifindex)
 
-	counters := make([]tapguardGuardCounters, ebpf.MustPossibleCPU())
-	if err := g.objs.Counters.Update(key, counters, ebpf.UpdateAny); err != nil {
-		return fmt.Errorf("creating counters for %d: %w", ifindex, err)
+	var existing []tapguardGuardCounters
+	if !keep || g.objs.Counters.Lookup(key, &existing) != nil {
+		counters := make([]tapguardGuardCounters, ebpf.MustPossibleCPU())
+		if err := g.objs.Counters.Update(key, counters, ebpf.UpdateAny); err != nil {
+			return fmt.Errorf("creating counters for %d: %w", ifindex, err)
+		}
 	}
 
 	iface := tapguardGuardIface{EventBudget: config.EventBudget}
@@ -415,6 +489,63 @@ func (g *Guard) deleteRouted(ifindex int) error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// boundAddresses returns the addresses in the bindings map for an interface.
+func (g *Guard) boundAddresses(ifindex int) ([]netip.Addr, error) {
+	var (
+		cursor tapguardGuardBindingKey
+		value  uint8
+		addrs  []netip.Addr
+	)
+
+	entries := g.objs.Bindings.Iterate()
+	for entries.Next(&cursor, &value) {
+		if cursor.Ifindex != uint32(ifindex) {
+			continue
+		}
+
+		if cursor.Family == familyIPv4 {
+			addrs = append(addrs, netip.AddrFrom4([4]byte(cursor.Addr[:4])))
+		} else {
+			addrs = append(addrs, netip.AddrFrom16(cursor.Addr))
+		}
+	}
+
+	if err := entries.Err(); err != nil {
+		return nil, fmt.Errorf("listing bindings of %d: %w", ifindex, err)
+	}
+
+	return addrs, nil
+}
+
+// routedPrefixes returns the prefixes in the routed trie for an interface.
+func (g *Guard) routedPrefixes(ifindex int) ([]netip.Prefix, error) {
+	var (
+		cursor   tapguardGuardRoutedKey
+		value    uint8
+		prefixes []netip.Prefix
+	)
+
+	entries := g.objs.Routed.Iterate()
+	for entries.Next(&cursor, &value) {
+		if cursor.Ifindex != uint32(ifindex) {
+			continue
+		}
+
+		bits := int(cursor.Prefixlen) - routedKeyFixedBits
+		if cursor.Family == familyIPv4 {
+			prefixes = append(prefixes, netip.PrefixFrom(netip.AddrFrom4([4]byte(cursor.Addr[:4])), bits))
+		} else {
+			prefixes = append(prefixes, netip.PrefixFrom(netip.AddrFrom16(cursor.Addr), bits))
+		}
+	}
+
+	if err := entries.Err(); err != nil {
+		return nil, fmt.Errorf("listing routed prefixes of %d: %w", ifindex, err)
+	}
+
+	return prefixes, nil
 }
 
 func bindingKey(ifindex int, addr netip.Addr) tapguardGuardBindingKey {

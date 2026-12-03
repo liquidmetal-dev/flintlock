@@ -58,10 +58,11 @@ type egressState struct {
 
 // Egress owns the eBPF objects and the tcx links of the egress program.
 type Egress struct {
-	mu     sync.Mutex
-	objs   egressObjects
-	links  map[int]link.Link
-	states map[int]*egressState
+	mu      sync.Mutex
+	objs    egressObjects
+	links   map[int]link.Link
+	states  map[int]*egressState
+	pinPath string
 }
 
 // LoadEgress loads one instance of the egress program and maps for the whole
@@ -79,6 +80,9 @@ type EgressLoadOptions struct {
 	// Rules is the maximum number of rules in each trie. Zero means the size
 	// of the program, 65536.
 	Rules uint32
+	// PinPath is a directory in a bpffs where the maps and the link of the
+	// instance are pinned, as in LoadOptions.
+	PinPath string
 }
 
 // LoadEgressWithOptions loads an instance of the egress program and its own
@@ -103,8 +107,14 @@ func LoadEgressWithOptions(opts EgressLoadOptions) (*Egress, error) {
 		spec.Maps["inbound_rules"].MaxEntries = opts.Rules
 	}
 
-	egress := &Egress{links: map[int]link.Link{}, states: map[int]*egressState{}}
-	if err := spec.LoadAndAssign(&egress.objs, nil); err != nil {
+	collection := &ebpf.CollectionOptions{}
+	if opts.PinPath != "" {
+		pinMaps(spec, nil)
+		collection.Maps.PinPath = opts.PinPath
+	}
+
+	egress := &Egress{links: map[int]link.Link{}, states: map[int]*egressState{}, pinPath: opts.PinPath}
+	if err := spec.LoadAndAssign(&egress.objs, collection); err != nil {
 		return nil, fmt.Errorf("loading egress objects: %w", err)
 	}
 
@@ -124,6 +134,13 @@ func (e *Egress) Attach(ifindex int, device Device, policy EgressPolicy) error {
 		return fmt.Errorf("%w: %d", ErrAlreadyAttached, ifindex)
 	}
 
+	if e.pinPath != "" {
+		adopted, err := e.adopt(ifindex, device, policy)
+		if adopted || err != nil {
+			return err
+		}
+	}
+
 	if err := e.configure(ifindex, policy); err != nil {
 		return err
 	}
@@ -141,9 +158,116 @@ func (e *Egress) Attach(ifindex int, device Device, policy EgressPolicy) error {
 		)
 	}
 
+	if e.pinPath != "" {
+		if err := pinLink(e.pinPath, tcx); err != nil {
+			return errors.Join(err, tcx.Close(), e.deleteState(ifindex))
+		}
+	}
+
 	e.links[ifindex] = tcx
 
 	return nil
+}
+
+// adopt takes over the link that is pinned for the instance after a
+// restart. The rules in the pinned tries become the previous rules, so that
+// writing the policy removes the stale ones, and the counters are kept. It
+// reports false when there is no link to adopt.
+func (e *Egress) adopt(ifindex int, device Device, policy EgressPolicy) (bool, error) {
+	pinned, stale, err := adoptPinnedLink(e.pinPath, ifindex, device.attachType())
+	if err != nil {
+		return false, err
+	}
+
+	if stale != 0 {
+		if err := e.deleteState(stale); err != nil {
+			return false, err
+		}
+
+		if err := e.deleteRulesOf(stale); err != nil {
+			return false, err
+		}
+	}
+
+	if pinned == nil {
+		return false, nil
+	}
+
+	state := &egressState{}
+
+	if state.rules, err = rulesOf(e.objs.EgressRules, ifindex); err != nil {
+		return false, errors.Join(err, pinned.Close())
+	}
+
+	if state.inbound, err = rulesOf(e.objs.InboundRules, ifindex); err != nil {
+		return false, errors.Join(err, pinned.Close())
+	}
+
+	// Keep the counters, or create them if they are missing.
+	var existing []egressEgressCounterValues
+	if e.objs.EgressCounters.Lookup(uint32(ifindex), &existing) != nil {
+		counters := make([]egressEgressCounterValues, ebpf.MustPossibleCPU())
+		if err := e.objs.EgressCounters.Update(uint32(ifindex), counters, ebpf.UpdateAny); err != nil {
+			return false, errors.Join(fmt.Errorf("creating counters for %d: %w", ifindex, err), pinned.Close())
+		}
+	}
+
+	// With the pinned rules as the previous rules, writing the policy
+	// removes the stale ones.
+	e.states[ifindex] = state
+
+	if err := e.configure(ifindex, policy); err != nil {
+		return false, errors.Join(err, pinned.Close())
+	}
+
+	e.links[ifindex] = pinned
+
+	return true, nil
+}
+
+// rulesOf returns the keys of an interface in a rule trie.
+func rulesOf(trie *ebpf.Map, ifindex int) ([]egressEgressRuleKey, error) {
+	var (
+		cursor egressEgressRuleKey
+		value  egressEgressRule
+		keys   []egressEgressRuleKey
+	)
+
+	entries := trie.Iterate()
+	for entries.Next(&cursor, &value) {
+		if cursor.Ifindex == uint32(ifindex) {
+			keys = append(keys, cursor)
+		}
+	}
+
+	if err := entries.Err(); err != nil {
+		return nil, fmt.Errorf("listing rules of %d: %w", ifindex, err)
+	}
+
+	return keys, nil
+}
+
+// deleteRulesOf deletes the rules of an interface that this instance did
+// not write, such as those of a stale pinned interface.
+func (e *Egress) deleteRulesOf(ifindex int) error {
+	var errs []error
+
+	for _, trie := range []*ebpf.Map{e.objs.EgressRules, e.objs.InboundRules} {
+		keys, err := rulesOf(trie, ifindex)
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		for _, key := range keys {
+			if err := trie.Delete(key); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+				errs = append(errs, err)
+			}
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // Update replaces the policy of an attached interface. Each rule changes
@@ -177,6 +301,14 @@ func (e *Egress) Detach(ifindex int) error {
 	delete(e.links, ifindex)
 
 	var errs []error
+
+	// A pinned link stays attached until its pin is removed.
+	if e.pinPath != "" {
+		if err := tcx.Unpin(); err != nil {
+			errs = append(errs, fmt.Errorf("unpinning link of %d: %w", ifindex, err))
+		}
+	}
+
 	if err := tcx.Close(); err != nil {
 		errs = append(errs, fmt.Errorf("detaching from %d: %w", ifindex, err))
 	}
@@ -217,8 +349,8 @@ func (e *Egress) Counters(ifindex int) (EgressCounters, error) {
 	}, nil
 }
 
-// Close detaches the program from all interfaces and releases the eBPF
-// objects.
+// Close releases the eBPF objects. The program is detached from interfaces
+// whose links are not pinned. Pinned links stay attached, as for Guard.
 func (e *Egress) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()

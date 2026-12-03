@@ -4,7 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 
 	"github.com/cilium/ebpf"
@@ -26,6 +29,24 @@ var (
 	namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 )
 
+// hostSegmentDir is the pin directory of the empty segment. Segment names
+// cannot start with an underscore, so it cannot clash with a named segment.
+const hostSegmentDir = "_host"
+
+// TenantConfig configures a Tenant.
+type TenantConfig struct {
+	// Segment is the address space of the tenant, such as its VRF. The empty
+	// segment is the address space of the host.
+	Segment string
+	// PinRoot is a directory in a bpffs. When it is set, the ring buffer of
+	// the tenant and the maps and links of each guest are pinned under it, so
+	// that the guests stay guarded when the process exits, and a new Tenant
+	// with the same configuration adopts them.
+	PinRoot string
+	// Binder configures the Binder of the tenant.
+	Binder BinderConfig
+}
+
 // GuestConfig configures the guard and the egress policy of one guest.
 type GuestConfig struct {
 	// Device is the kind of the host device.
@@ -44,6 +65,7 @@ type GuestConfig struct {
 // tenantGuest holds the program instances of one guest.
 type tenantGuest struct {
 	id     string
+	dir    string // pin directory, empty when not pinned
 	guard  *Guard
 	egress *Egress
 }
@@ -61,6 +83,7 @@ type tenantGuest struct {
 // and the Binder identify a guest by ifindex.
 type Tenant struct {
 	segment string
+	dir     string // pin directory, empty when not pinned
 	events  *ebpf.Map
 	binder  *Binder
 
@@ -72,22 +95,66 @@ type Tenant struct {
 	guests   map[int]*tenantGuest
 }
 
-// NewTenant creates the state of a tenant segment. The empty segment is the
-// address space of the host.
-func NewTenant(segment string, prober Prober, config BinderConfig) (*Tenant, error) {
+// NewTenant creates the state of a tenant segment, or opens its pinned
+// state.
+func NewTenant(config TenantConfig, prober Prober) (*Tenant, error) {
+	segment := config.Segment
 	if segment != "" && !namePattern.MatchString(segment) {
 		return nil, fmt.Errorf("%w: segment %q", ErrInvalidName, segment)
 	}
 
-	events, err := NewEventsMap()
+	tenant := &Tenant{segment: segment, guests: map[int]*tenantGuest{}}
+
+	if config.PinRoot != "" {
+		name := segment
+		if name == "" {
+			name = hostSegmentDir
+		}
+
+		tenant.dir = filepath.Join(config.PinRoot, name)
+		if err := os.MkdirAll(filepath.Join(tenant.dir, "guests"), 0o700); err != nil {
+			return nil, fmt.Errorf("creating pin directory: %w", err)
+		}
+	}
+
+	events, err := tenant.openEvents()
 	if err != nil {
 		return nil, err
 	}
 
-	tenant := &Tenant{segment: segment, events: events, guests: map[int]*tenantGuest{}}
-	tenant.binder = NewBinder(tenantStore{tenant}, prober, config)
+	tenant.events = events
+	tenant.binder = NewBinder(tenantStore{tenant}, prober, config.Binder)
 
 	return tenant, nil
+}
+
+// openEvents creates the ring buffer of the tenant, or opens the pinned one.
+func (t *Tenant) openEvents() (*ebpf.Map, error) {
+	if t.dir == "" {
+		return NewEventsMap()
+	}
+
+	path := filepath.Join(t.dir, "events")
+
+	events, err := ebpf.LoadPinnedMap(path, nil)
+	if err == nil {
+		return events, nil
+	}
+
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("opening pinned ring buffer: %w", err)
+	}
+
+	events, err = NewEventsMap()
+	if err != nil {
+		return nil, err
+	}
+
+	if err := events.Pin(path); err != nil {
+		return nil, errors.Join(fmt.Errorf("pinning ring buffer: %w", err), events.Close())
+	}
+
+	return events, nil
 }
 
 // Binder returns the Binder of the tenant.
@@ -136,21 +203,81 @@ func (t *Tenant) AddGuest(id string, ifindex int, config GuestConfig) error {
 		return errors.Join(err, t.remove(ifindex, guest))
 	}
 
+	// After a restart the pinned maps hold the state of the previous
+	// process. Adopt what the policy allows and remove the rest.
+	if err := t.reconcile(ifindex, guest, policy); err != nil {
+		return errors.Join(err, t.binder.RemoveInterface(ifindex), t.remove(ifindex, guest))
+	}
+
 	return nil
 }
 
-// attach loads and attaches the program instances of a guest.
+// reconcile brings the bindings and routed prefixes in the maps of a guest
+// in line with the Binder.
+func (t *Tenant) reconcile(ifindex int, guest *tenantGuest, policy Policy) error {
+	addrs, err := guest.guard.boundAddresses(ifindex)
+	if err != nil {
+		return err
+	}
+
+	if err := t.binder.Adopt(ifindex, addrs); err != nil {
+		return err
+	}
+
+	prefixes, err := guest.guard.routedPrefixes(ifindex)
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+
+	for _, prefix := range prefixes {
+		if !slices.Contains(policy.Routed, prefix) {
+			errs = append(errs, guest.guard.UnbindPrefix(ifindex, prefix))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// attach loads and attaches the program instances of a guest, or adopts
+// its pinned instances.
 func (t *Tenant) attach(id string, ifindex int, config GuestConfig) (*tenantGuest, error) {
+	guest := &tenantGuest{id: id}
+
+	var guardDir, egressDir string
+
+	if t.dir != "" {
+		guest.dir = filepath.Join(t.dir, "guests", id)
+		guardDir = filepath.Join(guest.dir, "guard")
+		egressDir = filepath.Join(guest.dir, "egress")
+
+		for _, dir := range []string{guardDir, egressDir} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return nil, fmt.Errorf("creating pin directory: %w", err)
+			}
+		}
+
+		// An egress program that is pinned but no longer wanted is removed
+		// with its pins.
+		if config.Egress == nil {
+			if err := removePins(egressDir); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	guard, err := LoadWithOptions(LoadOptions{
 		Interfaces: guestInterfaces,
 		Bindings:   guestBindings,
 		Events:     t.events,
+		PinPath:    guardDir,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	guest := &tenantGuest{id: id, guard: guard}
+	guest.guard = guard
 
 	err = guard.Attach(ifindex, InterfaceConfig{
 		MAC:         config.Policy.MAC,
@@ -165,7 +292,11 @@ func (t *Tenant) attach(id string, ifindex int, config GuestConfig) (*tenantGues
 		return guest, nil
 	}
 
-	guest.egress, err = LoadEgressWithOptions(EgressLoadOptions{Interfaces: guestInterfaces, Rules: guestRules})
+	guest.egress, err = LoadEgressWithOptions(EgressLoadOptions{
+		Interfaces: guestInterfaces,
+		Rules:      guestRules,
+		PinPath:    egressDir,
+	})
 	if err != nil {
 		return nil, errors.Join(err, guard.Close())
 	}
@@ -190,8 +321,8 @@ func (t *Tenant) UpdateEgress(ifindex int, policy EgressPolicy) error {
 	return guest.egress.Update(ifindex, policy)
 }
 
-// RemoveGuest detaches the program instances of a guest and removes it from
-// the Binder.
+// RemoveGuest detaches the program instances of a guest, removes their
+// pins, and removes the guest from the Binder.
 func (t *Tenant) RemoveGuest(ifindex int) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -204,6 +335,8 @@ func (t *Tenant) RemoveGuest(ifindex int) error {
 	return errors.Join(t.binder.RemoveInterface(ifindex), t.remove(ifindex, guest))
 }
 
+// remove detaches the instances of a guest, which unpins their links, and
+// then removes the pinned maps.
 func (t *Tenant) remove(ifindex int, guest *tenantGuest) error {
 	t.guestsMu.Lock()
 	delete(t.guests, ifindex)
@@ -212,12 +345,34 @@ func (t *Tenant) remove(ifindex int, guest *tenantGuest) error {
 	var errs []error
 
 	if guest.egress != nil {
-		errs = append(errs, guest.egress.Close())
+		errs = append(errs, ignoreNotAttached(guest.egress.Detach(ifindex)), guest.egress.Close())
 	}
 
-	errs = append(errs, guest.guard.Close())
+	errs = append(errs, ignoreNotAttached(guest.guard.Detach(ifindex)), guest.guard.Close())
+
+	if guest.dir != "" {
+		errs = append(errs, removePins(guest.dir))
+	}
 
 	return errors.Join(errs...)
+}
+
+func ignoreNotAttached(err error) error {
+	if errors.Is(err, ErrNotAttached) {
+		return nil
+	}
+
+	return err
+}
+
+// removePins removes a pin directory. Removing the pin of a link detaches
+// it when no process holds it.
+func removePins(dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("removing pins in %s: %w", dir, err)
+	}
+
+	return nil
 }
 
 // Counters returns the guard counters of a guest.
@@ -241,8 +396,9 @@ func (t *Tenant) EgressCounters(ifindex int) (EgressCounters, error) {
 	return guest.egress.Counters(ifindex)
 }
 
-// Close detaches the program instances of all guests and releases the state
-// of the tenant.
+// Close releases the state of the tenant in this process. Guests whose
+// instances are not pinned are detached. Pinned guests stay guarded, and a
+// new Tenant with the same configuration adopts them.
 func (t *Tenant) Close() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()

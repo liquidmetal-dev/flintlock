@@ -647,3 +647,29 @@ func TestBinder_segmentsAreSeparateAddressSpaces(t *testing.T) {
 	gt.Expect(err).NotTo(g.HaveOccurred())
 	gt.Expect(stats.RejectedAddressInUse).To(g.BeZero())
 }
+
+func TestBinder_adopt(t *testing.T) {
+	fixture := newBinderFixture(t)
+	gt := g.NewWithT(t)
+
+	gt.Expect(fixture.binder.AddInterface(ifA, policy(macA, "10.0.0.0/24"))).To(g.Succeed())
+
+	// The store already holds bindings from a previous process.
+	kept := netip.MustParseAddr("10.0.0.7")
+	stale := netip.MustParseAddr("192.168.9.9")
+	gt.Expect(fixture.store.Bind(ifA, kept)).To(g.Succeed())
+	gt.Expect(fixture.store.Bind(ifA, stale)).To(g.Succeed())
+
+	gt.Expect(fixture.binder.Adopt(ifA, []netip.Addr{kept, stale})).To(g.Succeed())
+	gt.Expect(fixture.binder.Bindings(ifA)).To(g.ConsistOf(g.SatisfyAll(
+		g.HaveField("Addr", kept), g.HaveField("Static", false),
+	)))
+	gt.Expect(fixture.store.has(ifA, "192.168.9.9")).To(g.BeFalse())
+
+	// An adopted address expires like a learned one.
+	fixture.clock.Advance(time.Minute)
+	gt.Expect(fixture.binder.Refresh()).To(g.Succeed())
+	gt.Expect(fixture.store.has(ifA, "10.0.0.7")).To(g.BeFalse())
+
+	gt.Expect(fixture.binder.Adopt(ifB, nil)).To(g.MatchError(ErrUnknownInterface))
+}

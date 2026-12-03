@@ -545,6 +545,47 @@ func (b *Binder) Refresh() error {
 	return errors.Join(errs...)
 }
 
+// Adopt takes over addresses that are already bound in the store for an
+// interface, for example in pinned maps after a restart. An address that the
+// policy of the interface allows becomes a learned binding, claimed now, so
+// that it expires if the guest no longer claims it. Other addresses are
+// removed from the store.
+func (b *Binder) Adopt(ifindex int, addrs []netip.Addr) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	state, ok := b.ifaces[ifindex]
+	if !ok {
+		return fmt.Errorf("%w: %d", ErrUnknownInterface, ifindex)
+	}
+
+	now := b.config.Now()
+
+	var errs []error
+
+	for _, addr := range addrs {
+		addr = addr.Unmap()
+		if _, ok := state.bindings[addr]; ok {
+			continue
+		}
+
+		if b.checkAddress(ifindex, state, addr) != nil {
+			if err := b.store.Unbind(ifindex, addr); err != nil {
+				state.stats.StoreErrors++
+
+				errs = append(errs, fmt.Errorf("unbinding %s from %d: %w", addr, ifindex, err))
+			}
+
+			continue
+		}
+
+		state.bindings[addr] = &binding{lastClaim: now}
+		b.owners[at(state, addr)] = ifindex
+	}
+
+	return errors.Join(errs...)
+}
+
 // Routed returns the routed prefixes of an interface.
 func (b *Binder) Routed(ifindex int) []netip.Prefix {
 	b.mu.Lock()
