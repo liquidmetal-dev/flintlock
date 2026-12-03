@@ -107,7 +107,7 @@ func TestDiscovery(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 
-	go func() { served <- Serve(ctx, reader, binder, 100*time.Millisecond) }()
+	go func() { served <- Serve(ctx, reader, binder, 100*time.Millisecond, nil) }()
 
 	t.Cleanup(func() {
 		cancel()

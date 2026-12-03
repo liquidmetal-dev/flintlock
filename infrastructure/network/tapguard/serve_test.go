@@ -79,7 +79,7 @@ func TestServe_appliesEventsAndStopsWithContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 
-	go func() { served <- Serve(ctx, source, binder, time.Hour) }()
+	go func() { served <- Serve(ctx, source, binder, time.Hour, nil) }()
 
 	// A rejected event does not stop Serve.
 	source.events <- claim(ifA, macB, "10.0.0.4")
@@ -101,6 +101,6 @@ func TestServe_returnsReadErrors(t *testing.T) {
 	source.err = errors.New("ring buffer is broken")
 	_ = source.Close()
 
-	err := Serve(context.Background(), source, binder, time.Hour)
+	err := Serve(context.Background(), source, binder, time.Hour, nil)
 	gt.Expect(err).To(g.MatchError(source.err))
 }

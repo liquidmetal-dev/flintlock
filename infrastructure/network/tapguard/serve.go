@@ -4,9 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
-
-	"github.com/liquidmetal-dev/flintlock/pkg/log"
 )
 
 // ErrReaderClosed is returned by an EventSource after Close.
@@ -23,8 +22,15 @@ type EventSource interface {
 
 // Serve feeds events from source into binder and refreshes the bindings at
 // the given interval, until ctx is done. It closes source before it returns.
-func Serve(ctx context.Context, source EventSource, binder *Binder, refreshEvery time.Duration) error {
-	logger := log.GetLogger(ctx).WithField("component", "tapguard")
+// A nil logger means slog.Default.
+func Serve(
+	ctx context.Context, source EventSource, binder *Binder, refreshEvery time.Duration, logger *slog.Logger,
+) error {
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	logger = logger.With("component", "tapguard")
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -45,7 +51,7 @@ func Serve(ctx context.Context, source EventSource, binder *Binder, refreshEvery
 				return
 			case <-ticker.C:
 				if err := binder.Refresh(); err != nil {
-					logger.WithError(err).Warn("refreshing bindings")
+					logger.Warn("refreshing bindings", "error", err)
 				}
 			}
 		}
@@ -67,7 +73,7 @@ func Serve(ctx context.Context, source EventSource, binder *Binder, refreshEvery
 		}
 
 		if err := binder.HandleEvent(event); err != nil {
-			logger.WithError(err).WithField("ifindex", event.Ifindex).Debug("rejected tapguard event")
+			logger.Debug("rejected tapguard event", "ifindex", event.Ifindex, "error", err)
 		}
 	}
 }
