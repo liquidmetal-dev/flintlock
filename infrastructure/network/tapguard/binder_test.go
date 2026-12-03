@@ -673,3 +673,63 @@ func TestBinder_adopt(t *testing.T) {
 
 	gt.Expect(fixture.binder.Adopt(ifB, nil)).To(g.MatchError(ErrUnknownInterface))
 }
+
+func TestBinder_setRouted(t *testing.T) {
+	fixture := newBinderFixture(t)
+	gt := g.NewWithT(t)
+
+	gt.Expect(fixture.binder.AddInterface(ifA, routedPolicy(macA, "", "10.244.1.0/24"))).To(g.Succeed())
+	gt.Expect(fixture.binder.AddInterface(ifB, routedPolicy(macB, "", "10.244.2.0/24"))).To(g.Succeed())
+
+	// Replace a prefix with a wider one that contains it.
+	gt.Expect(fixture.binder.SetRouted(ifA, prefixes("10.244.0.0/23", "fd00:10:244:1::/64"))).To(g.Succeed())
+	gt.Expect(fixture.binder.Routed(ifA)).To(g.ConsistOf(prefixes("10.244.0.0/23", "fd00:10:244:1::/64")))
+	gt.Expect(fixture.store.hasPrefix(ifA, "10.244.0.0/23")).To(g.BeTrue())
+	gt.Expect(fixture.store.hasPrefix(ifA, "10.244.1.0/24")).To(g.BeFalse())
+
+	// A prefix that overlaps another interface is refused, and nothing
+	// changes.
+	gt.Expect(fixture.binder.SetRouted(ifA, prefixes("10.244.0.0/16"))).To(g.MatchError(ErrAddressInUse))
+	gt.Expect(fixture.binder.Routed(ifA)).To(g.ConsistOf(prefixes("10.244.0.0/23", "fd00:10:244:1::/64")))
+	gt.Expect(fixture.store.hasPrefix(ifA, "10.244.0.0/23")).To(g.BeTrue())
+
+	// An empty list removes all routed prefixes.
+	gt.Expect(fixture.binder.SetRouted(ifA, nil)).To(g.Succeed())
+	gt.Expect(fixture.binder.Routed(ifA)).To(g.BeEmpty())
+	gt.Expect(fixture.store.hasPrefix(ifA, "10.244.0.0/23")).To(g.BeFalse())
+
+	gt.Expect(fixture.binder.SetRouted(99, nil)).To(g.MatchError(ErrUnknownInterface))
+}
+
+func TestBinder_setShared(t *testing.T) {
+	fixture := newBinderFixture(t)
+	gt := g.NewWithT(t)
+
+	vip := netip.MustParseAddr("10.0.0.100")
+	egressIP := netip.MustParseAddr("10.0.0.101")
+
+	a := policy(macA, "10.0.0.0/24")
+	a.Group = "cluster-a"
+	gt.Expect(fixture.binder.AddInterface(ifA, a)).To(g.Succeed())
+
+	b := policy(macB, "10.0.0.0/24")
+	b.Group = "cluster-b"
+	b.Shared = []netip.Addr{egressIP}
+	gt.Expect(fixture.binder.AddInterface(ifB, b)).To(g.Succeed())
+
+	gt.Expect(fixture.binder.SetShared(ifA, []netip.Addr{vip})).To(g.Succeed())
+	gt.Expect(fixture.store.has(ifA, "10.0.0.100")).To(g.BeTrue())
+
+	// An address that another group shares is refused, and nothing changes.
+	gt.Expect(fixture.binder.SetShared(ifA, []netip.Addr{vip, egressIP})).To(g.MatchError(ErrAddressInUse))
+	gt.Expect(fixture.store.has(ifA, "10.0.0.100")).To(g.BeTrue())
+	gt.Expect(fixture.store.has(ifA, "10.0.0.101")).To(g.BeFalse())
+
+	// Removing the address unbinds it.
+	gt.Expect(fixture.binder.SetShared(ifA, nil)).To(g.Succeed())
+	gt.Expect(fixture.store.has(ifA, "10.0.0.100")).To(g.BeFalse())
+
+	noGroup := policy(net.HardwareAddr{0x02, 0, 0, 0, 0, 0x0c})
+	gt.Expect(fixture.binder.AddInterface(12, noGroup)).To(g.Succeed())
+	gt.Expect(fixture.binder.SetShared(12, []netip.Addr{vip})).To(g.MatchError(ErrNoGroup))
+}

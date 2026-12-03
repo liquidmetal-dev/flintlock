@@ -210,3 +210,10 @@ func TestEgressPolicy_errors(t *testing.T) {
 		})
 	}
 }
+
+func TestEgressPolicy_validate(t *testing.T) {
+	gt := g.NewWithT(t)
+
+	gt.Expect(EgressPolicy{Mode: EgressInternet}.Validate()).To(g.Succeed())
+	gt.Expect(EgressPolicy{Mode: 9}.Validate()).To(g.MatchError(errEgressMode))
+}

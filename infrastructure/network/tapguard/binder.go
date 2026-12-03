@@ -299,12 +299,27 @@ func (b *Binder) AddInterface(ifindex int, policy Policy) error {
 
 // bindRouted binds a routed prefix of a new interface.
 func (b *Binder) bindRouted(ifindex int, state *ifaceState, prefix netip.Prefix) error {
+	if err := b.checkRouted(ifindex, state, prefix); err != nil {
+		return err
+	}
+
+	if err := b.store.BindPrefix(ifindex, prefix); err != nil {
+		return fmt.Errorf("binding routed prefix %s: %w", prefix, err)
+	}
+
+	state.routed = append(state.routed, prefix)
+
+	return nil
+}
+
+// checkRouted checks that an interface can route a prefix.
+func (b *Binder) checkRouted(ifindex int, state *ifaceState, prefix netip.Prefix) error {
 	if !prefix.IsValid() || prefix != prefix.Masked() || prefix.Addr().Is4In6() {
 		return fmt.Errorf("%w: %s", ErrInvalidPrefix, prefix)
 	}
 
 	for other, otherState := range b.ifaces {
-		if !sameSegment(state, otherState) || b.sameGroup(state, otherState) {
+		if other == ifindex || !sameSegment(state, otherState) || b.sameGroup(state, otherState) {
 			continue
 		}
 
@@ -328,12 +343,6 @@ func (b *Binder) bindRouted(ifindex int, state *ifaceState, prefix netip.Prefix)
 			return fmt.Errorf("%w: %s contains %s of group %q", ErrAddressInUse, prefix, key.addr, holders.group)
 		}
 	}
-
-	if err := b.store.BindPrefix(ifindex, prefix); err != nil {
-		return fmt.Errorf("binding routed prefix %s: %w", prefix, err)
-	}
-
-	state.routed = append(state.routed, prefix)
 
 	return nil
 }
@@ -372,18 +381,11 @@ func (b *Binder) bindAssigned(ifindex int, state *ifaceState, addr netip.Addr, s
 		return nil
 	}
 
-	if owner, ok := b.owners[at(state, addr)]; ok {
-		return fmt.Errorf("%w: %s is bound to %d", ErrAddressInUse, addr, owner)
-	}
-
-	if other, ok := b.routedElsewhere(ifindex, state, addr); ok {
-		return fmt.Errorf("%w: %s is routed to %d", ErrAddressInUse, addr, other)
+	if err := b.checkAssigned(ifindex, state, addr, shared); err != nil {
+		return err
 	}
 
 	holders, isShared := b.shared[at(state, addr)]
-	if isShared && (!shared || holders.group != state.policy.Group) {
-		return fmt.Errorf("%w: %s is shared by group %q", ErrAddressInUse, addr, holders.group)
-	}
 
 	if err := b.store.Bind(ifindex, addr); err != nil {
 		return fmt.Errorf("binding address %s: %w", addr, err)
@@ -405,6 +407,151 @@ func (b *Binder) bindAssigned(ifindex int, state *ifaceState, addr netip.Addr, s
 	holders.ifaces[ifindex] = true
 
 	return nil
+}
+
+// checkAssigned checks that a static or shared address can be bound to an
+// interface.
+func (b *Binder) checkAssigned(ifindex int, state *ifaceState, addr netip.Addr, shared bool) error {
+	if owner, ok := b.owners[at(state, addr)]; ok && owner != ifindex {
+		return fmt.Errorf("%w: %s is bound to %d", ErrAddressInUse, addr, owner)
+	}
+
+	if other, ok := b.routedElsewhere(ifindex, state, addr); ok {
+		return fmt.Errorf("%w: %s is routed to %d", ErrAddressInUse, addr, other)
+	}
+
+	holders, isShared := b.shared[at(state, addr)]
+	if isShared && (!shared || holders.group != state.policy.Group) {
+		return fmt.Errorf("%w: %s is shared by group %q", ErrAddressInUse, addr, holders.group)
+	}
+
+	return nil
+}
+
+// SetRouted replaces the routed prefixes of an interface, for example when
+// the host accepts other prefixes from the guest over BGP. All new prefixes
+// are checked before any change, so a conflict leaves the prefixes as they
+// were. New prefixes are bound before old ones are removed.
+func (b *Binder) SetRouted(ifindex int, prefixes []netip.Prefix) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	state, ok := b.ifaces[ifindex]
+	if !ok {
+		return fmt.Errorf("%w: %d", ErrUnknownInterface, ifindex)
+	}
+
+	current := make(map[netip.Prefix]bool, len(state.routed))
+	for _, prefix := range state.routed {
+		current[prefix] = true
+	}
+
+	wanted := make(map[netip.Prefix]bool, len(prefixes))
+	routed := make([]netip.Prefix, 0, len(prefixes))
+
+	for _, prefix := range prefixes {
+		if wanted[prefix] {
+			continue
+		}
+
+		if !current[prefix] {
+			if err := b.checkRouted(ifindex, state, prefix); err != nil {
+				return err
+			}
+		}
+
+		wanted[prefix] = true
+		routed = append(routed, prefix)
+	}
+
+	var errs []error
+
+	for _, prefix := range routed {
+		if current[prefix] {
+			continue
+		}
+
+		if err := b.store.BindPrefix(ifindex, prefix); err != nil {
+			state.stats.StoreErrors++
+
+			errs = append(errs, fmt.Errorf("binding routed prefix %s: %w", prefix, err))
+		}
+	}
+
+	for _, prefix := range state.routed {
+		if wanted[prefix] {
+			continue
+		}
+
+		if err := b.store.UnbindPrefix(ifindex, prefix); err != nil {
+			state.stats.StoreErrors++
+
+			errs = append(errs, fmt.Errorf("unbinding routed prefix %s: %w", prefix, err))
+		}
+	}
+
+	state.routed = routed
+	state.policy.Routed = routed
+
+	return errors.Join(errs...)
+}
+
+// SetShared replaces the shared addresses of an interface, for example when
+// a virtual IP is added to a cluster. All new addresses are checked before
+// any change, so a conflict leaves the addresses as they were.
+func (b *Binder) SetShared(ifindex int, addrs []netip.Addr) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	state, ok := b.ifaces[ifindex]
+	if !ok {
+		return fmt.Errorf("%w: %d", ErrUnknownInterface, ifindex)
+	}
+
+	if len(addrs) > 0 && state.policy.Group == "" {
+		return ErrNoGroup
+	}
+
+	wanted := make(map[netip.Addr]bool, len(addrs))
+	shared := make([]netip.Addr, 0, len(addrs))
+
+	for _, addr := range addrs {
+		addr = addr.Unmap()
+		if wanted[addr] {
+			continue
+		}
+
+		if bound, ok := state.bindings[addr]; ok {
+			if !bound.shared {
+				return fmt.Errorf("%w: %s is bound to %d as an exclusive address", ErrAddressInUse, addr, ifindex)
+			}
+		} else if err := b.checkAssigned(ifindex, state, addr, true); err != nil {
+			return err
+		}
+
+		wanted[addr] = true
+		shared = append(shared, addr)
+	}
+
+	var errs []error
+
+	for _, addr := range shared {
+		if err := b.bindAssigned(ifindex, state, addr, true); err != nil {
+			state.stats.StoreErrors++
+
+			errs = append(errs, err)
+		}
+	}
+
+	for addr, bound := range state.bindings {
+		if bound.shared && !wanted[addr] {
+			errs = append(errs, b.unbind(ifindex, state, addr))
+		}
+	}
+
+	state.policy.Shared = shared
+
+	return errors.Join(errs...)
 }
 
 // RemoveInterface stops managing an interface and removes its bindings.

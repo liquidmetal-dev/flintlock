@@ -170,6 +170,13 @@ type compiledPolicy struct {
 	inbound []compiledRule
 }
 
+// Validate checks the policy without writing it anywhere.
+func (p EgressPolicy) Validate() error {
+	_, err := p.compile()
+
+	return err
+}
+
 // compile validates the policy and turns it into trie entries.
 func (p EgressPolicy) compile() (compiledPolicy, error) {
 	if len(p.GatewayMAC) != 0 && len(p.GatewayMAC) != 6 {
