@@ -491,6 +491,25 @@ func (g *Guard) deleteRouted(ifindex int) error {
 	return errors.Join(errs...)
 }
 
+// linkProgram returns the ID of the program that the link of an interface
+// runs. After adoption that is the program of the previous process.
+func (g *Guard) linkProgram(ifindex int) (ebpf.ProgramID, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	tcx, ok := g.links[ifindex]
+	if !ok {
+		return 0, fmt.Errorf("%w: %d", ErrNotAttached, ifindex)
+	}
+
+	info, err := tcx.Info()
+	if err != nil {
+		return 0, fmt.Errorf("reading link of %d: %w", ifindex, err)
+	}
+
+	return info.Program, nil
+}
+
 // boundAddresses returns the addresses in the bindings map for an interface.
 func (g *Guard) boundAddresses(ifindex int) ([]netip.Addr, error) {
 	var (

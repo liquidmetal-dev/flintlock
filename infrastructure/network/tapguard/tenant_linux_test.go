@@ -197,3 +197,25 @@ func TestTenant_invalidNames(t *testing.T) {
 	_, err := NewTenant(TenantConfig{Segment: "../etc"}, nil)
 	g.NewWithT(t).Expect(err).To(g.MatchError(ErrInvalidName))
 }
+
+func TestTenant_check(t *testing.T) {
+	skipWithoutRoot(t)
+	gt := g.NewWithT(t)
+
+	enterNetns(t, newNetns(t))
+
+	tap := createTap(t, "tn-c1")
+	tenant := newTenant(t, "")
+
+	gt.Expect(tenant.Check(tap.ifindex)).To(g.MatchError(ErrNotAttached))
+	gt.Expect(tenant.AddGuest("c1", tap.ifindex, staticGuest(guestMAC, "10.0.0.5"))).To(g.Succeed())
+	gt.Expect(tenant.Check(tap.ifindex)).To(g.Succeed())
+
+	// Another program at the head of the hook runs before the guard.
+	other, err := LoadWithOptions(LoadOptions{Interfaces: 1, Bindings: 1})
+	gt.Expect(err).NotTo(g.HaveOccurred())
+	t.Cleanup(func() { _ = other.Close() })
+	gt.Expect(other.Attach(tap.ifindex, InterfaceConfig{MAC: guestMAC})).To(g.Succeed())
+
+	gt.Expect(tenant.Check(tap.ifindex)).To(g.MatchError(ErrGuardNotFirst))
+}

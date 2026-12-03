@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 )
 
@@ -66,6 +67,7 @@ type GuestConfig struct {
 type tenantGuest struct {
 	id     string
 	dir    string // pin directory, empty when not pinned
+	device Device
 	guard  *Guard
 	egress *Egress
 }
@@ -106,12 +108,7 @@ func NewTenant(config TenantConfig, prober Prober) (*Tenant, error) {
 	tenant := &Tenant{segment: segment, guests: map[int]*tenantGuest{}}
 
 	if config.PinRoot != "" {
-		name := segment
-		if name == "" {
-			name = hostSegmentDir
-		}
-
-		tenant.dir = filepath.Join(config.PinRoot, name)
+		tenant.dir = segmentDir(config.PinRoot, segment)
 		if err := os.MkdirAll(filepath.Join(tenant.dir, "guests"), 0o700); err != nil {
 			return nil, fmt.Errorf("creating pin directory: %w", err)
 		}
@@ -126,6 +123,31 @@ func NewTenant(config TenantConfig, prober Prober) (*Tenant, error) {
 	tenant.binder = NewBinder(tenantStore{tenant}, prober, config.Binder)
 
 	return tenant, nil
+}
+
+// segmentDir returns the pin directory of a segment under a pin root.
+func segmentDir(pinRoot, segment string) string {
+	if segment == "" {
+		segment = hostSegmentDir
+	}
+
+	return filepath.Join(pinRoot, segment)
+}
+
+// RemoveGuestPins removes the pins of a guest without a Tenant, for example
+// when the process that owns the tenant is not running. Removing the pin of
+// a link detaches it when no process holds it. Missing pins are not an
+// error.
+func RemoveGuestPins(pinRoot, segment, id string) error {
+	if segment != "" && !namePattern.MatchString(segment) {
+		return fmt.Errorf("%w: segment %q", ErrInvalidName, segment)
+	}
+
+	if !namePattern.MatchString(id) {
+		return fmt.Errorf("%w: guest %q", ErrInvalidName, id)
+	}
+
+	return removePins(filepath.Join(segmentDir(pinRoot, segment), "guests", id))
 }
 
 // openEvents creates the ring buffer of the tenant, or opens the pinned one.
@@ -243,7 +265,7 @@ func (t *Tenant) reconcile(ifindex int, guest *tenantGuest, policy Policy) error
 // attach loads and attaches the program instances of a guest, or adopts
 // its pinned instances.
 func (t *Tenant) attach(id string, ifindex int, config GuestConfig) (*tenantGuest, error) {
-	guest := &tenantGuest{id: id}
+	guest := &tenantGuest{id: id, device: config.Device}
 
 	var guardDir, egressDir string
 
@@ -370,6 +392,36 @@ func ignoreNotAttached(err error) error {
 func removePins(dir string) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("removing pins in %s: %w", dir, err)
+	}
+
+	return nil
+}
+
+// ErrGuardNotFirst is returned by Check when another program runs before the
+// guard on the hook of a guest, which could pass traffic before the guard
+// sees it.
+var ErrGuardNotFirst = errors.New("tapguard: the guard is not the first program on the hook")
+
+// Check verifies that the guard of a guest is attached and is the first
+// program on its hook.
+func (t *Tenant) Check(ifindex int) error {
+	guest := t.lookup(ifindex)
+	if guest == nil {
+		return fmt.Errorf("%w: %d", ErrNotAttached, ifindex)
+	}
+
+	program, err := guest.guard.linkProgram(ifindex)
+	if err != nil {
+		return err
+	}
+
+	result, err := link.QueryPrograms(link.QueryOptions{Target: ifindex, Attach: guest.device.attachType()})
+	if err != nil {
+		return fmt.Errorf("listing programs on %d: %w", ifindex, err)
+	}
+
+	if len(result.Programs) == 0 || result.Programs[0].ID != program {
+		return fmt.Errorf("%w: %d", ErrGuardNotFirst, ifindex)
 	}
 
 	return nil
