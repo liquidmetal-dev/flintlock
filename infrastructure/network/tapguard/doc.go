@@ -35,8 +35,18 @@
 // instead of a tap. The frames of the guest leave a macvtap device through its
 // egress hook, so set InterfaceConfig.Device to DeviceMacvtap.
 //
-// The program must be built with clang. Run hack/scripts/generate-tapguard.sh to
+// A second program, Egress, applies the egress policy of a microVM on the
+// same hook, after the guard. The guard checks the source of a packet and the
+// egress program checks its destination: EgressNone drops everything,
+// EgressInternet passes public destinations only, and EgressAllowList passes
+// only the destinations and ports of its allow rules. Inbound rules let
+// replies of services in the guest reach the peers that may connect to them.
+// Set EgressPolicy.GatewayMAC so that the guest cannot send unicast frames to
+// its neighbours on the bridge.
+//
+// The programs must be built with clang. Run hack/scripts/generate-tapguard.sh to
 // regenerate the Go bindings and the object files.
 package tapguard
 
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go@v0.22.0 -go-package tapguard -target bpfel -type guard_iface -type guard_binding_key -type guard_counters -cc clang -cflags "-O2 -g -Wall -Werror -I$BPF_INCLUDE" tapguard bpf/tapguard.c
+//go:generate go run github.com/cilium/ebpf/cmd/bpf2go@v0.22.0 -go-package tapguard -target bpfel -type egress_iface -type egress_rule_key -type egress_rule -type egress_counter_values -cc clang -cflags "-O2 -g -Wall -Werror -I$BPF_INCLUDE" egress bpf/egress.c

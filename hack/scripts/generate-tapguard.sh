@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate the tapguard eBPF object files and Go bindings.
+# Regenerate the tapguard and egress eBPF object files and Go bindings.
 #
 # Needs clang, llvm and the libbpf and Linux UAPI headers (Debian packages
 # clang, llvm, libbpf-dev and linux-libc-dev).
