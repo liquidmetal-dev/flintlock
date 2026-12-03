@@ -1,0 +1,288 @@
+package tapguard
+
+import (
+	"errors"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+
+	g "github.com/onsi/gomega"
+)
+
+type fakeStore struct {
+	bound   map[int]map[netip.Addr]bool
+	bindErr error
+}
+
+func newFakeStore() *fakeStore {
+	return &fakeStore{bound: map[int]map[netip.Addr]bool{}}
+}
+
+func (s *fakeStore) Bind(ifindex int, addr netip.Addr) error {
+	if s.bindErr != nil {
+		return s.bindErr
+	}
+
+	if s.bound[ifindex] == nil {
+		s.bound[ifindex] = map[netip.Addr]bool{}
+	}
+
+	s.bound[ifindex][addr] = true
+
+	return nil
+}
+
+func (s *fakeStore) Unbind(ifindex int, addr netip.Addr) error {
+	delete(s.bound[ifindex], addr)
+
+	return nil
+}
+
+func (s *fakeStore) has(ifindex int, addr string) bool {
+	return s.bound[ifindex][netip.MustParseAddr(addr)]
+}
+
+type probe struct {
+	ifindex int
+	addr    netip.Addr
+}
+
+type fakeProber struct {
+	probes []probe
+}
+
+func (p *fakeProber) Probe(ifindex int, addr netip.Addr) error {
+	p.probes = append(p.probes, probe{ifindex: ifindex, addr: addr})
+
+	return nil
+}
+
+type fakeClock struct {
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time { return c.now }
+
+func (c *fakeClock) Advance(d time.Duration) { c.now = c.now.Add(d) }
+
+var (
+	macA = net.HardwareAddr{0x02, 0, 0, 0, 0, 0x0a}
+	macB = net.HardwareAddr{0x02, 0, 0, 0, 0, 0x0b}
+)
+
+const (
+	ifA = 10
+	ifB = 11
+)
+
+type binderFixture struct {
+	binder *Binder
+	store  *fakeStore
+	prober *fakeProber
+	clock  *fakeClock
+}
+
+func newBinderFixture(t *testing.T) *binderFixture {
+	t.Helper()
+
+	fixture := &binderFixture{
+		store:  newFakeStore(),
+		prober: &fakeProber{},
+		clock:  &fakeClock{now: time.Unix(1_700_000_000, 0)},
+	}
+	fixture.binder = NewBinder(fixture.store, fixture.prober, BinderConfig{
+		RefreshAfter: 10 * time.Second,
+		TTL:          30 * time.Second,
+		ProbeGap:     time.Second,
+		Now:          fixture.clock.Now,
+	})
+
+	return fixture
+}
+
+func policy(mac net.HardwareAddr, prefixes ...string) Policy {
+	result := Policy{MAC: mac, MaxPerFamily: 2}
+	for _, prefix := range prefixes {
+		result.Prefixes = append(result.Prefixes, netip.MustParsePrefix(prefix))
+	}
+
+	return result
+}
+
+func claim(ifindex int, mac net.HardwareAddr, addr string) Event {
+	return Event{Ifindex: ifindex, Kind: EventClaim, MAC: mac, Addr: netip.MustParseAddr(addr)}
+}
+
+func unknown(ifindex int, mac net.HardwareAddr, addr string) Event {
+	return Event{Ifindex: ifindex, Kind: EventUnknownSource, MAC: mac, Addr: netip.MustParseAddr(addr)}
+}
+
+func TestBinder_claimInsidePrefixIsBound(t *testing.T) {
+	gt := g.NewWithT(t)
+	f := newBinderFixture(t)
+
+	gt.Expect(f.binder.AddInterface(ifA, policy(macA, "10.0.0.0/24", "fe80::/64"))).To(g.Succeed())
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "10.0.0.5"))).To(g.Succeed())
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "fe80::5"))).To(g.Succeed())
+
+	gt.Expect(f.store.has(ifA, "10.0.0.5")).To(g.BeTrue())
+	gt.Expect(f.store.has(ifA, "fe80::5")).To(g.BeTrue())
+	gt.Expect(f.binder.Bindings(ifA)).To(g.HaveLen(2))
+}
+
+func TestBinder_claimIsRejected(t *testing.T) {
+	tests := []struct {
+		name    string
+		event   Event
+		wantErr error
+	}{
+		{name: "outside prefixes", event: claim(ifA, macA, "192.168.1.5"), wantErr: ErrOutsidePrefixes},
+		{name: "other MAC", event: claim(ifA, macB, "10.0.0.6"), wantErr: ErrMACMismatch},
+		{name: "unknown interface", event: claim(99, macA, "10.0.0.6"), wantErr: ErrUnknownInterface},
+		{name: "bound to another interface", event: claim(ifA, macA, "10.0.0.20"), wantErr: ErrAddressInUse},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gt := g.NewWithT(t)
+			f := newBinderFixture(t)
+
+			gt.Expect(f.binder.AddInterface(ifA, policy(macA, "10.0.0.0/24"))).To(g.Succeed())
+			gt.Expect(f.binder.AddInterface(ifB, policy(macB, "10.0.0.0/24"))).To(g.Succeed())
+			gt.Expect(f.binder.HandleEvent(claim(ifB, macB, "10.0.0.20"))).To(g.Succeed())
+
+			gt.Expect(f.binder.HandleEvent(tc.event)).To(g.MatchError(tc.wantErr))
+			gt.Expect(f.store.bound[ifA]).To(g.BeEmpty())
+		})
+	}
+}
+
+func TestBinder_limitsAddressesPerFamily(t *testing.T) {
+	gt := g.NewWithT(t)
+	f := newBinderFixture(t)
+
+	gt.Expect(f.binder.AddInterface(ifA, policy(macA, "10.0.0.0/24", "2001:db8::/64"))).To(g.Succeed())
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "10.0.0.1"))).To(g.Succeed())
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "10.0.0.2"))).To(g.Succeed())
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "10.0.0.3"))).To(g.MatchError(ErrTooManyAddresses))
+
+	// The limit is per family.
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "2001:db8::1"))).To(g.Succeed())
+
+	// A claim for an address that is already bound only refreshes it.
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "10.0.0.2"))).To(g.Succeed())
+}
+
+func TestBinder_staticAddresses(t *testing.T) {
+	gt := g.NewWithT(t)
+	f := newBinderFixture(t)
+
+	static := policy(macA, "10.0.0.0/24")
+	static.Static = []netip.Addr{netip.MustParseAddr("10.0.0.9")}
+
+	gt.Expect(f.binder.AddInterface(ifA, static)).To(g.Succeed())
+	gt.Expect(f.store.has(ifA, "10.0.0.9")).To(g.BeTrue())
+
+	// Static addresses are not probed and do not expire.
+	f.clock.Advance(time.Hour)
+	gt.Expect(f.binder.Refresh()).To(g.Succeed())
+	gt.Expect(f.store.has(ifA, "10.0.0.9")).To(g.BeTrue())
+	gt.Expect(f.prober.probes).To(g.BeEmpty())
+
+	// Another interface cannot use the address, as static or learned.
+	conflict := policy(macB, "10.0.0.0/24")
+	conflict.Static = []netip.Addr{netip.MustParseAddr("10.0.0.9")}
+	gt.Expect(f.binder.AddInterface(ifB, conflict)).To(g.MatchError(ErrAddressInUse))
+	gt.Expect(f.binder.AddInterface(ifB, policy(macB, "10.0.0.0/24"))).To(g.Succeed())
+	gt.Expect(f.binder.HandleEvent(claim(ifB, macB, "10.0.0.9"))).To(g.MatchError(ErrAddressInUse))
+}
+
+func TestBinder_unknownSourceIsProbedOnce(t *testing.T) {
+	gt := g.NewWithT(t)
+	f := newBinderFixture(t)
+
+	gt.Expect(f.binder.AddInterface(ifA, policy(macA, "10.0.0.0/24"))).To(g.Succeed())
+
+	gt.Expect(f.binder.HandleEvent(unknown(ifA, macA, "10.0.0.7"))).To(g.Succeed())
+	gt.Expect(f.binder.HandleEvent(unknown(ifA, macA, "10.0.0.7"))).To(g.Succeed())
+	gt.Expect(f.prober.probes).To(g.Equal([]probe{{ifindex: ifA, addr: netip.MustParseAddr("10.0.0.7")}}))
+
+	// After the probe gap the address is probed again.
+	f.clock.Advance(time.Second)
+	gt.Expect(f.binder.HandleEvent(unknown(ifA, macA, "10.0.0.7"))).To(g.Succeed())
+	gt.Expect(f.prober.probes).To(g.HaveLen(2))
+
+	// Sources outside the prefixes are not probed.
+	gt.Expect(f.binder.HandleEvent(unknown(ifA, macA, "172.16.0.1"))).To(g.MatchError(ErrOutsidePrefixes))
+	gt.Expect(f.prober.probes).To(g.HaveLen(2))
+
+	// The reply to the probe is a claim, which binds the address.
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "10.0.0.7"))).To(g.Succeed())
+	gt.Expect(f.store.has(ifA, "10.0.0.7")).To(g.BeTrue())
+}
+
+func TestBinder_refreshProbesThenExpires(t *testing.T) {
+	gt := g.NewWithT(t)
+	f := newBinderFixture(t)
+
+	gt.Expect(f.binder.AddInterface(ifA, policy(macA, "10.0.0.0/24"))).To(g.Succeed())
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "10.0.0.5"))).To(g.Succeed())
+
+	f.clock.Advance(5 * time.Second)
+	gt.Expect(f.binder.Refresh()).To(g.Succeed())
+	gt.Expect(f.prober.probes).To(g.BeEmpty())
+
+	f.clock.Advance(5 * time.Second)
+	gt.Expect(f.binder.Refresh()).To(g.Succeed())
+	gt.Expect(f.prober.probes).To(g.HaveLen(1))
+
+	// A reply keeps the binding.
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "10.0.0.5"))).To(g.Succeed())
+	f.clock.Advance(29 * time.Second)
+	gt.Expect(f.binder.Refresh()).To(g.Succeed())
+	gt.Expect(f.store.has(ifA, "10.0.0.5")).To(g.BeTrue())
+
+	// Without a reply the binding expires, and the address is free again.
+	f.clock.Advance(time.Second)
+	gt.Expect(f.binder.Refresh()).To(g.Succeed())
+	gt.Expect(f.store.has(ifA, "10.0.0.5")).To(g.BeFalse())
+	gt.Expect(f.binder.Bindings(ifA)).To(g.BeEmpty())
+}
+
+func TestBinder_removeInterfaceFreesAddresses(t *testing.T) {
+	gt := g.NewWithT(t)
+	f := newBinderFixture(t)
+
+	gt.Expect(f.binder.AddInterface(ifA, policy(macA, "10.0.0.0/24"))).To(g.Succeed())
+	gt.Expect(f.binder.AddInterface(ifB, policy(macB, "10.0.0.0/24"))).To(g.Succeed())
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "10.0.0.5"))).To(g.Succeed())
+
+	gt.Expect(f.binder.RemoveInterface(ifA)).To(g.Succeed())
+	gt.Expect(f.store.bound[ifA]).To(g.BeEmpty())
+	gt.Expect(f.binder.HandleEvent(claim(ifB, macB, "10.0.0.5"))).To(g.Succeed())
+
+	gt.Expect(f.binder.RemoveInterface(ifA)).To(g.MatchError(ErrUnknownInterface))
+	gt.Expect(f.binder.AddInterface(ifB, policy(macB))).To(g.MatchError(ErrInterfaceExists))
+}
+
+func TestBinder_storeErrorDoesNotBind(t *testing.T) {
+	gt := g.NewWithT(t)
+	f := newBinderFixture(t)
+
+	gt.Expect(f.binder.AddInterface(ifA, policy(macA, "10.0.0.0/24"))).To(g.Succeed())
+
+	f.store.bindErr = errors.New("map is full")
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "10.0.0.5"))).To(g.HaveOccurred())
+	gt.Expect(f.binder.Bindings(ifA)).To(g.BeEmpty())
+
+	f.store.bindErr = nil
+	gt.Expect(f.binder.HandleEvent(claim(ifA, macA, "10.0.0.5"))).To(g.Succeed())
+}
+
+func TestBinder_policyNeedsMAC(t *testing.T) {
+	gt := g.NewWithT(t)
+	f := newBinderFixture(t)
+
+	gt.Expect(f.binder.AddInterface(ifA, Policy{})).To(g.MatchError(ErrNoMAC))
+}

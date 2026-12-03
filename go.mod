@@ -46,6 +46,7 @@ require (
 
 require (
 	github.com/carlmjohnson/requests v0.26.2
+	github.com/cilium/ebpf v0.22.0
 	github.com/containerd/containerd/api v1.12.0
 	github.com/containerd/errdefs v1.0.0
 	github.com/containerd/platforms v1.0.0-rc.5
