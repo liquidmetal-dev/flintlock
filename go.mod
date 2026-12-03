@@ -3,10 +3,6 @@ module github.com/liquidmetal-dev/flintlock
 go 1.26.6
 
 replace (
-	// We are pinning this for now, as one of our dependencies has this verison
-	// as a dependency, and was breaking thanks to another dependency's use of
-	// the v1.1.1 version. Ideally we should change this back asap.
-	github.com/containernetworking/cni => github.com/containernetworking/cni v1.1.2
 	github.com/containernetworking/plugins => github.com/containernetworking/plugins v1.1.1
 
 	github.com/liquidmetal-dev/flintlock/api => ./api
