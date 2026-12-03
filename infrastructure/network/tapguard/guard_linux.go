@@ -86,18 +86,74 @@ type Guard struct {
 	links map[int]link.Link
 }
 
-// Load loads the eBPF program and maps into the kernel.
+// LoadOptions configures an instance of the guard program. The zero value
+// loads one instance for the whole host.
+type LoadOptions struct {
+	// Interfaces is the maximum number of interfaces of the instance. Zero
+	// means the size of the program, 4096.
+	Interfaces uint32
+	// Bindings is the maximum number of bound addresses. Zero means the size
+	// of the program, 65536.
+	Bindings uint32
+	// Events is a ring buffer that the instance uses instead of its own, so
+	// that the instances of a tenant share one. See NewEventsMap.
+	Events *ebpf.Map
+}
+
+// Load loads one instance of the eBPF program and maps for the whole host.
 func Load() (*Guard, error) {
+	return LoadWithOptions(LoadOptions{})
+}
+
+// LoadWithOptions loads an instance of the eBPF program and its own maps.
+// Instances do not share state, except a ring buffer given in Events.
+func LoadWithOptions(opts LoadOptions) (*Guard, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("removing memlock limit: %w", err)
 	}
 
+	spec, err := loadTapguard()
+	if err != nil {
+		return nil, fmt.Errorf("loading tapguard spec: %w", err)
+	}
+
+	if opts.Interfaces > 0 {
+		spec.Maps["iface_configs"].MaxEntries = opts.Interfaces
+		spec.Maps["counters"].MaxEntries = opts.Interfaces
+	}
+
+	if opts.Bindings > 0 {
+		spec.Maps["bindings"].MaxEntries = opts.Bindings
+		spec.Maps["routed"].MaxEntries = opts.Bindings
+	}
+
+	collection := &ebpf.CollectionOptions{}
+	if opts.Events != nil {
+		collection.MapReplacements = map[string]*ebpf.Map{"events": opts.Events}
+	}
+
 	guard := &Guard{links: map[int]link.Link{}}
-	if err := loadTapguardObjects(&guard.objs, nil); err != nil {
+	if err := spec.LoadAndAssign(&guard.objs, collection); err != nil {
 		return nil, fmt.Errorf("loading tapguard objects: %w", err)
 	}
 
 	return guard, nil
+}
+
+// NewEventsMap creates a ring buffer for events that several instances of
+// the guard can share.
+func NewEventsMap() (*ebpf.Map, error) {
+	spec, err := loadTapguard()
+	if err != nil {
+		return nil, fmt.Errorf("loading tapguard spec: %w", err)
+	}
+
+	events, err := ebpf.NewMap(spec.Maps["events"])
+	if err != nil {
+		return nil, fmt.Errorf("creating events ring buffer: %w", err)
+	}
+
+	return events, nil
 }
 
 // Attach configures an interface and attaches the program to the tcx hook

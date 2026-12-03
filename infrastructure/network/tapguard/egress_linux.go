@@ -64,14 +64,47 @@ type Egress struct {
 	states map[int]*egressState
 }
 
-// LoadEgress loads the egress program and maps into the kernel.
+// LoadEgress loads one instance of the egress program and maps for the whole
+// host.
 func LoadEgress() (*Egress, error) {
+	return LoadEgressWithOptions(EgressLoadOptions{})
+}
+
+// EgressLoadOptions configures an instance of the egress program. The zero
+// value loads one instance for the whole host.
+type EgressLoadOptions struct {
+	// Interfaces is the maximum number of interfaces of the instance. Zero
+	// means the size of the program, 4096.
+	Interfaces uint32
+	// Rules is the maximum number of rules in each trie. Zero means the size
+	// of the program, 65536.
+	Rules uint32
+}
+
+// LoadEgressWithOptions loads an instance of the egress program and its own
+// maps. Instances do not share state.
+func LoadEgressWithOptions(opts EgressLoadOptions) (*Egress, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("removing memlock limit: %w", err)
 	}
 
+	spec, err := loadEgress()
+	if err != nil {
+		return nil, fmt.Errorf("loading egress spec: %w", err)
+	}
+
+	if opts.Interfaces > 0 {
+		spec.Maps["egress_ifaces"].MaxEntries = opts.Interfaces
+		spec.Maps["egress_counters"].MaxEntries = opts.Interfaces
+	}
+
+	if opts.Rules > 0 {
+		spec.Maps["egress_rules"].MaxEntries = opts.Rules
+		spec.Maps["inbound_rules"].MaxEntries = opts.Rules
+	}
+
 	egress := &Egress{links: map[int]link.Link{}, states: map[int]*egressState{}}
-	if err := loadEgressObjects(&egress.objs, nil); err != nil {
+	if err := spec.LoadAndAssign(&egress.objs, nil); err != nil {
 		return nil, fmt.Errorf("loading egress objects: %w", err)
 	}
 
