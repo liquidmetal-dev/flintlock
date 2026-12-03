@@ -31,6 +31,11 @@
 // each interface (see Stats), and the program counts its verdicts (see
 // Guard.Counters).
 //
+// A guest that routes, such as a Kubernetes node whose pod network or load
+// balancer addresses the host routes to it, sends from addresses it never
+// claims. Give its Policy the routed prefixes, the same prefixes that the host
+// routes to it, and the guard passes sources in them.
+//
 // The guard also works on a macvtap device, which Cloud Hypervisor can use
 // instead of a tap. The frames of the guest leave a macvtap device through its
 // egress hook, so set InterfaceConfig.Device to DeviceMacvtap.
@@ -49,5 +54,5 @@
 // regenerate the Go bindings and the object files.
 package tapguard
 
-//go:generate go run github.com/cilium/ebpf/cmd/bpf2go@v0.22.0 -go-package tapguard -target bpfel -type guard_iface -type guard_binding_key -type guard_counters -cc clang -cflags "-O2 -g -Wall -Werror -I$BPF_INCLUDE" tapguard bpf/tapguard.c
+//go:generate go run github.com/cilium/ebpf/cmd/bpf2go@v0.22.0 -go-package tapguard -target bpfel -type guard_iface -type guard_binding_key -type guard_counters -type guard_routed_key -cc clang -cflags "-O2 -g -Wall -Werror -I$BPF_INCLUDE" tapguard bpf/tapguard.c
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go@v0.22.0 -go-package tapguard -target bpfel -type egress_iface -type egress_rule_key -type egress_rule -type egress_counter_values -cc clang -cflags "-O2 -g -Wall -Werror -I$BPF_INCLUDE" egress bpf/egress.c

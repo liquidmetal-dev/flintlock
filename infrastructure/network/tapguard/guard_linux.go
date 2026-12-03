@@ -177,6 +177,28 @@ func (g *Guard) Unbind(ifindex int, addr netip.Addr) error {
 	return nil
 }
 
+// BindPrefix lets the guest behind an interface send from every address in a
+// prefix that it routes.
+func (g *Guard) BindPrefix(ifindex int, prefix netip.Prefix) error {
+	var value uint8 = 1
+
+	if err := g.objs.Routed.Update(routedKey(ifindex, prefix), value, ebpf.UpdateAny); err != nil {
+		return fmt.Errorf("binding prefix %s to %d: %w", prefix, ifindex, err)
+	}
+
+	return nil
+}
+
+// UnbindPrefix removes a routed prefix from an interface.
+func (g *Guard) UnbindPrefix(ifindex int, prefix netip.Prefix) error {
+	err := g.objs.Routed.Delete(routedKey(ifindex, prefix))
+	if err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+		return fmt.Errorf("unbinding prefix %s from %d: %w", prefix, ifindex, err)
+	}
+
+	return nil
+}
+
 // Counters returns the packet counters of an interface, summed over all CPUs.
 func (g *Guard) Counters(ifindex int) (Counters, error) {
 	var perCPU []tapguardGuardCounters
@@ -302,6 +324,36 @@ func (g *Guard) deleteState(ifindex int) error {
 		}
 	}
 
+	errs = append(errs, g.deleteRouted(ifindex))
+
+	return errors.Join(errs...)
+}
+
+func (g *Guard) deleteRouted(ifindex int) error {
+	var (
+		cursor tapguardGuardRoutedKey
+		value  uint8
+		keys   []tapguardGuardRoutedKey
+		errs   []error
+	)
+
+	entries := g.objs.Routed.Iterate()
+	for entries.Next(&cursor, &value) {
+		if cursor.Ifindex == uint32(ifindex) {
+			keys = append(keys, cursor)
+		}
+	}
+
+	if err := entries.Err(); err != nil {
+		errs = append(errs, fmt.Errorf("listing routed prefixes of %d: %w", ifindex, err))
+	}
+
+	for _, key := range keys {
+		if err := g.objs.Routed.Delete(key); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+			errs = append(errs, fmt.Errorf("deleting routed prefix of %d: %w", ifindex, err))
+		}
+	}
+
 	return errors.Join(errs...)
 }
 
@@ -309,6 +361,30 @@ func bindingKey(ifindex int, addr netip.Addr) tapguardGuardBindingKey {
 	key := tapguardGuardBindingKey{Ifindex: uint32(ifindex)}
 
 	addr = addr.Unmap()
+	if addr.Is4() {
+		key.Family = familyIPv4
+		raw := addr.As4()
+		copy(key.Addr[:], raw[:])
+	} else {
+		key.Family = familyIPv6
+		raw := addr.As16()
+		copy(key.Addr[:], raw[:])
+	}
+
+	return key
+}
+
+// routedKeyFixedBits is ROUTED_KEY_FIXED_BITS of the program.
+const routedKeyFixedBits = 64
+
+func routedKey(ifindex int, prefix netip.Prefix) tapguardGuardRoutedKey {
+	prefix = prefix.Masked()
+	key := tapguardGuardRoutedKey{
+		Prefixlen: uint32(routedKeyFixedBits + prefix.Bits()),
+		Ifindex:   uint32(ifindex),
+	}
+
+	addr := prefix.Addr()
 	if addr.Is4() {
 		key.Family = familyIPv4
 		raw := addr.As4()

@@ -13,6 +13,7 @@ import (
 
 type fakeStore struct {
 	bound   map[int]map[netip.Addr]bool
+	routed  map[int]map[netip.Prefix]bool
 	bindErr error
 }
 
@@ -38,6 +39,34 @@ func (s *fakeStore) Unbind(ifindex int, addr netip.Addr) error {
 	delete(s.bound[ifindex], addr)
 
 	return nil
+}
+
+func (s *fakeStore) BindPrefix(ifindex int, prefix netip.Prefix) error {
+	if s.bindErr != nil {
+		return s.bindErr
+	}
+
+	if s.routed == nil {
+		s.routed = map[int]map[netip.Prefix]bool{}
+	}
+
+	if s.routed[ifindex] == nil {
+		s.routed[ifindex] = map[netip.Prefix]bool{}
+	}
+
+	s.routed[ifindex][prefix] = true
+
+	return nil
+}
+
+func (s *fakeStore) UnbindPrefix(ifindex int, prefix netip.Prefix) error {
+	delete(s.routed[ifindex], prefix)
+
+	return nil
+}
+
+func (s *fakeStore) hasPrefix(ifindex int, prefix string) bool {
+	return s.routed[ifindex][netip.MustParsePrefix(prefix)]
 }
 
 func (s *fakeStore) has(ifindex int, addr string) bool {
@@ -492,4 +521,75 @@ func TestBinder_sharedAddressCannotTakeExclusiveAddress(t *testing.T) {
 	shared.Shared = []netip.Addr{netip.MustParseAddr("10.0.0.100")}
 	shared.Group = "cluster-a"
 	gt.Expect(fixture.binder.AddInterface(ifB, shared)).To(g.MatchError(ErrAddressInUse))
+}
+
+func routedPolicy(mac net.HardwareAddr, group string, routed ...string) Policy {
+	result := policy(mac, "10.0.0.0/24")
+	result.Group = group
+	result.Routed = prefixes(routed...)
+
+	return result
+}
+
+func TestBinder_routedPrefixes(t *testing.T) {
+	fixture := newBinderFixture(t)
+	gt := g.NewWithT(t)
+
+	const ifC = 12
+
+	macC := net.HardwareAddr{0x02, 0, 0, 0, 0, 0x0c}
+
+	gt.Expect(fixture.binder.AddInterface(ifA, routedPolicy(macA, "cluster-a", "10.244.1.0/24", "fd00:10:244:1::/64"))).
+		To(g.Succeed())
+	gt.Expect(fixture.store.hasPrefix(ifA, "10.244.1.0/24")).To(g.BeTrue())
+	gt.Expect(fixture.store.hasPrefix(ifA, "fd00:10:244:1::/64")).To(g.BeTrue())
+	gt.Expect(fixture.binder.Routed(ifA)).To(g.HaveLen(2))
+
+	// Another group cannot route an overlapping prefix.
+	gt.Expect(fixture.binder.AddInterface(ifB, routedPolicy(macB, "cluster-b", "10.244.0.0/16"))).
+		To(g.MatchError(ErrAddressInUse))
+	gt.Expect(fixture.store.hasPrefix(ifB, "10.244.0.0/16")).To(g.BeFalse())
+
+	// The same group can, for example for a load balancer address that
+	// several nodes announce.
+	gt.Expect(fixture.binder.AddInterface(ifB, routedPolicy(macB, "cluster-a", "10.244.1.0/24"))).To(g.Succeed())
+
+	// An interface of another group cannot claim or be given an address in a
+	// routed prefix.
+	other := policy(macC, "10.244.0.0/16")
+	other.Group = "cluster-b"
+	gt.Expect(fixture.binder.AddInterface(ifC, other)).To(g.Succeed())
+	gt.Expect(fixture.binder.HandleEvent(Event{
+		Ifindex: ifC, Kind: EventClaim, MAC: macC, Addr: netip.MustParseAddr("10.244.1.9"),
+	})).To(g.MatchError(ErrAddressInUse))
+	gt.Expect(fixture.binder.RemoveInterface(ifC)).To(g.Succeed())
+
+	static := policy(macC)
+	static.Static = []netip.Addr{netip.MustParseAddr("10.244.1.9")}
+	gt.Expect(fixture.binder.AddInterface(ifC, static)).To(g.MatchError(ErrAddressInUse))
+
+	// Removing the interfaces frees the prefix.
+	gt.Expect(fixture.binder.RemoveInterface(ifA)).To(g.Succeed())
+	gt.Expect(fixture.binder.RemoveInterface(ifB)).To(g.Succeed())
+	gt.Expect(fixture.store.hasPrefix(ifA, "10.244.1.0/24")).To(g.BeFalse())
+	gt.Expect(fixture.binder.AddInterface(ifC, routedPolicy(macC, "cluster-b", "10.244.0.0/16"))).To(g.Succeed())
+}
+
+func TestBinder_routedPrefixCannotCoverAnotherAddress(t *testing.T) {
+	fixture := newBinderFixture(t)
+	gt := g.NewWithT(t)
+
+	static := policy(macA)
+	static.Static = []netip.Addr{netip.MustParseAddr("10.244.1.9")}
+	gt.Expect(fixture.binder.AddInterface(ifA, static)).To(g.Succeed())
+
+	gt.Expect(fixture.binder.AddInterface(ifB, routedPolicy(macB, "cluster-b", "10.244.1.0/24"))).
+		To(g.MatchError(ErrAddressInUse))
+}
+
+func TestBinder_routedPrefixMustBeMasked(t *testing.T) {
+	fixture := newBinderFixture(t)
+
+	g.NewWithT(t).Expect(fixture.binder.AddInterface(ifA, routedPolicy(macA, "", "10.244.1.1/24"))).
+		To(g.MatchError(ErrInvalidPrefix))
 }

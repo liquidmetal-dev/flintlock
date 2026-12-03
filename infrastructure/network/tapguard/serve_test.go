@@ -61,6 +61,20 @@ func (s *lockedStore) Unbind(ifindex int, addr netip.Addr) error {
 	return s.store.Unbind(ifindex, addr)
 }
 
+func (s *lockedStore) BindPrefix(ifindex int, prefix netip.Prefix) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.store.BindPrefix(ifindex, prefix)
+}
+
+func (s *lockedStore) UnbindPrefix(ifindex int, prefix netip.Prefix) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.store.UnbindPrefix(ifindex, prefix)
+}
+
 func (s *lockedStore) has(ifindex int, addr string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -35,6 +35,15 @@ type tapguardGuardIface struct {
 	WindowStartNs uint64
 }
 
+type tapguardGuardRoutedKey struct {
+	_         structs.HostLayout
+	Prefixlen uint32
+	Ifindex   uint32
+	Family    uint8
+	Pad       [3]uint8
+	Addr      [16]uint8
+}
+
 // Names of all BPF objects in the ELF.
 //
 // Used for safe lookups in a Collection or CollectionSpec.
@@ -43,6 +52,7 @@ const (
 	tapguardMapCounters     = "counters"
 	tapguardMapEvents       = "events"
 	tapguardMapIfaceConfigs = "iface_configs"
+	tapguardMapRouted       = "routed"
 	tapguardProgTapGuard    = "tap_guard"
 )
 
@@ -99,6 +109,7 @@ type tapguardMapSpecs struct {
 	Counters     *ebpf.MapSpec `ebpf:"counters"`
 	Events       *ebpf.MapSpec `ebpf:"events"`
 	IfaceConfigs *ebpf.MapSpec `ebpf:"iface_configs"`
+	Routed       *ebpf.MapSpec `ebpf:"routed"`
 }
 
 // tapguardVariableSpecs contains global variables before they are loaded into the kernel.
@@ -131,6 +142,7 @@ type tapguardMaps struct {
 	Counters     *ebpf.Map `ebpf:"counters"`
 	Events       *ebpf.Map `ebpf:"events"`
 	IfaceConfigs *ebpf.Map `ebpf:"iface_configs"`
+	Routed       *ebpf.Map `ebpf:"routed"`
 }
 
 func (m *tapguardMaps) Close() error {
@@ -139,6 +151,7 @@ func (m *tapguardMaps) Close() error {
 		m.Counters,
 		m.Events,
 		m.IfaceConfigs,
+		m.Routed,
 	)
 }
 

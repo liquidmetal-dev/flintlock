@@ -12,8 +12,9 @@
 //   - drops frames that only a server or router sends (DHCP server, IPv6
 //     router advertisement and redirect);
 //   - passes IPv4 and IPv6 traffic only from source addresses that user space
-//     has bound to the interface, plus the small set of unbound traffic that a
-//     guest needs to get an address (DHCP client, ARP probe, DAD, RS, MLD);
+//     has bound to the interface, or from prefixes that the guest routes, plus
+//     the small set of unbound traffic that a guest needs to get an address
+//     (DHCP client, ARP probe, DAD, RS, MLD);
 //   - reports address claims to user space. A claim is a gratuitous ARP, an
 //     ARP reply, or an IPv6 neighbour advertisement with a target link-layer
 //     address. These are the messages in which a host states that it owns an
@@ -42,6 +43,10 @@
 
 #define MAX_INTERFACES 4096
 #define MAX_BINDINGS 65536
+#define MAX_ROUTED 16384
+
+// Bits of the routed key in front of the address: ifindex, family and padding.
+#define ROUTED_KEY_FIXED_BITS 64
 #define NA_MAX_OPTIONS 4
 #define IPV6_MAX_EXT_HEADERS 4
 #define EVENT_WINDOW_NS 1000000000ULL
@@ -102,6 +107,16 @@ struct guard_binding_key {
 	__u8 addr[16];
 };
 
+// Key of the routed trie. The prefix length counts the fixed bits in front of
+// the address, so a routed prefix 10.244.1.0/24 has prefixlen 64 + 24.
+struct guard_routed_key {
+	__u32 prefixlen;
+	__u32 ifindex;
+	__u8 family;
+	__u8 pad[3];
+	__u8 addr[16];
+};
+
 struct guard_event {
 	__u32 ifindex;
 	__u8 family;
@@ -127,6 +142,16 @@ struct {
 	__type(key, struct guard_binding_key);
 	__type(value, __u8);
 } bindings SEC(".maps");
+
+// Prefixes that the guest routes, for example the pod network of a Kubernetes
+// node. The guest sends from addresses in them without claiming each address.
+struct {
+	__uint(type, BPF_MAP_TYPE_LPM_TRIE);
+	__uint(max_entries, MAX_ROUTED);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, struct guard_routed_key);
+	__type(value, __u8);
+} routed SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_HASH);
@@ -217,6 +242,24 @@ static __always_inline int is_bound(__u32 ifindex, __u8 family, const __u8 *addr
 	return bpf_map_lookup_elem(&bindings, &key) != NULL;
 }
 
+static __always_inline int is_routed(__u32 ifindex, __u8 family, const __u8 *addr, __u32 len)
+{
+	struct guard_routed_key key;
+
+	__builtin_memset(&key, 0, sizeof(key));
+	key.ifindex = ifindex;
+	key.family = family;
+	if (len == 4) {
+		key.prefixlen = ROUTED_KEY_FIXED_BITS + 32;
+		__builtin_memcpy(key.addr, addr, 4);
+	} else {
+		key.prefixlen = ROUTED_KEY_FIXED_BITS + 128;
+		__builtin_memcpy(key.addr, addr, 16);
+	}
+
+	return bpf_map_lookup_elem(&routed, &key) != NULL;
+}
+
 // Limit the events a guest can cause, so that a guest cannot flood user
 // space by sending from many source addresses.
 static __always_inline int event_allowed(__u32 ifindex, struct guard_iface *iface)
@@ -293,7 +336,9 @@ static __always_inline int handle_arp(struct __sk_buff *skb, __u32 ifindex, stru
 	if (gratuitous || oper == ARPOP_REPLY_)
 		emit(ifindex, iface, EVENT_CLAIM, FAMILY_IPV4, arp.sha, arp.spa, 4);
 
-	if (is_bound(ifindex, FAMILY_IPV4, arp.spa, 4))
+	// A routed address is routed to the guest anyway, so an ARP message from
+	// it tells the segment nothing false.
+	if (is_bound(ifindex, FAMILY_IPV4, arp.spa, 4) || is_routed(ifindex, FAMILY_IPV4, arp.spa, 4))
 		return pass(ifindex);
 
 	if (!gratuitous && oper == ARPOP_REQUEST_)
@@ -331,7 +376,8 @@ static __always_inline int handle_ipv4(struct __sk_buff *skb, __u32 ifindex, str
 		return drop(ifindex, COUNTER_DROP_UNBOUND);
 	}
 
-	if (is_bound(ifindex, FAMILY_IPV4, (__u8 *)&ip.saddr, 4))
+	if (is_bound(ifindex, FAMILY_IPV4, (__u8 *)&ip.saddr, 4) ||
+	    is_routed(ifindex, FAMILY_IPV4, (__u8 *)&ip.saddr, 4))
 		return pass(ifindex);
 
 	emit(ifindex, iface, EVENT_UNKNOWN_SOURCE, FAMILY_IPV4, iface->mac, (__u8 *)&ip.saddr, 4);
@@ -424,8 +470,10 @@ static __always_inline int handle_ipv6(struct __sk_buff *skb, __u32 ifindex, str
 		}
 
 		// An advertisement states that the guest owns the target. Pass it
-		// only when the target is bound, whatever the source is.
-		if (!is_bound(ifindex, FAMILY_IPV6, (__u8 *)&target, 16))
+		// only when the target is bound or routed to the guest, whatever
+		// the source is.
+		if (!is_bound(ifindex, FAMILY_IPV6, (__u8 *)&target, 16) &&
+		    !is_routed(ifindex, FAMILY_IPV6, (__u8 *)&target, 16))
 			return drop(ifindex, COUNTER_DROP_UNBOUND);
 	}
 
@@ -439,7 +487,8 @@ static __always_inline int handle_ipv6(struct __sk_buff *skb, __u32 ifindex, str
 		return drop(ifindex, COUNTER_DROP_UNBOUND);
 	}
 
-	if (is_bound(ifindex, FAMILY_IPV6, (__u8 *)&ip6.saddr, 16))
+	if (is_bound(ifindex, FAMILY_IPV6, (__u8 *)&ip6.saddr, 16) ||
+	    is_routed(ifindex, FAMILY_IPV6, (__u8 *)&ip6.saddr, 16))
 		return pass(ifindex);
 
 	if (!is_na)

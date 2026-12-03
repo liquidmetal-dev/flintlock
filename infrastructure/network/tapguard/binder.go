@@ -47,12 +47,17 @@ var (
 	ErrNoMAC = errors.New("tapguard: policy has no MAC address")
 	// ErrNoGroup is returned for a policy with shared addresses and no group.
 	ErrNoGroup = errors.New("tapguard: policy has shared addresses but no group")
+	// ErrInvalidPrefix is returned for a routed prefix that is not valid or
+	// has bits set after the prefix length.
+	ErrInvalidPrefix = errors.New("tapguard: invalid routed prefix")
 )
 
 // Store holds the bindings that the eBPF program enforces.
 type Store interface {
 	Bind(ifindex int, addr netip.Addr) error
 	Unbind(ifindex int, addr netip.Addr) error
+	BindPrefix(ifindex int, prefix netip.Prefix) error
+	UnbindPrefix(ifindex int, prefix netip.Prefix) error
 }
 
 // Prober asks the guest behind an interface if it owns an address.
@@ -73,6 +78,13 @@ type Prober interface {
 // interface of the group that lists the address can send from it at once, so
 // a failover needs no new binding. An interface outside the group cannot
 // claim it.
+//
+// Routed prefixes are for a guest that is a router, such as a Kubernetes node
+// whose pods or load balancer addresses are routed to it by the host. The
+// guest sends from any address in them without claiming each one. Use the
+// prefixes that the host routes to the guest, for example the prefixes that
+// it accepts from the guest over BGP, so that the guest can send only from
+// what the host routes back to it.
 type Policy struct {
 	// MAC is the MAC address assigned to the guest.
 	MAC net.HardwareAddr
@@ -90,8 +102,20 @@ type Policy struct {
 	// static addresses, and that other interfaces of the same Group can hold
 	// at the same time. They do not count towards MaxPerFamily.
 	Shared []netip.Addr
-	// Group names the interfaces that can share addresses, for example the
-	// cluster of the microVM. It is needed when Shared is set.
+	// Routed are prefixes that the guest routes. They are bound when the
+	// interface is added. A routed prefix cannot overlap with a routed
+	// prefix or an address of an interface outside the Group.
+	// An IPv6 router sends neighbour discovery from its link-local address,
+	// so bind that address too, as a static address or by including
+	// fe80::/64 in Prefixes.
+	//
+	// A routed prefix must not cover the on-link subnet of the interface or
+	// its gateway: the guest could then send, and answer ARP and neighbour
+	// solicitations, as any address in it.
+	Routed []netip.Prefix
+	// Group names the interfaces that can share addresses and overlapping
+	// routed prefixes, for example the cluster of the microVM. It is needed
+	// when Shared is set.
 	Group string
 }
 
@@ -145,6 +169,7 @@ type binding struct {
 
 type ifaceState struct {
 	policy   Policy
+	routed   []netip.Prefix
 	bindings map[netip.Addr]*binding
 	probes   map[netip.Addr]time.Time
 	paused   bool
@@ -239,9 +264,77 @@ func (b *Binder) AddInterface(ifindex int, policy Policy) error {
 		}
 	}
 
+	for _, prefix := range policy.Routed {
+		if err := b.bindRouted(ifindex, state, prefix); err != nil {
+			return errors.Join(err, b.unbindAll(ifindex, state))
+		}
+	}
+
 	b.ifaces[ifindex] = state
 
 	return nil
+}
+
+// bindRouted binds a routed prefix of a new interface.
+func (b *Binder) bindRouted(ifindex int, state *ifaceState, prefix netip.Prefix) error {
+	if !prefix.IsValid() || prefix != prefix.Masked() || prefix.Addr().Is4In6() {
+		return fmt.Errorf("%w: %s", ErrInvalidPrefix, prefix)
+	}
+
+	for other, otherState := range b.ifaces {
+		if b.sameGroup(state, otherState) {
+			continue
+		}
+
+		for _, routed := range otherState.routed {
+			if routed.Overlaps(prefix) {
+				return fmt.Errorf("%w: %s overlaps %s of %d", ErrAddressInUse, prefix, routed, other)
+			}
+		}
+	}
+
+	for addr, owner := range b.owners {
+		if owner != ifindex && prefix.Contains(addr) && !b.sameGroup(state, b.ifaces[owner]) {
+			return fmt.Errorf("%w: %s contains %s of %d", ErrAddressInUse, prefix, addr, owner)
+		}
+	}
+
+	for addr, holders := range b.shared {
+		if prefix.Contains(addr) && (state.policy.Group == "" || holders.group != state.policy.Group) {
+			return fmt.Errorf("%w: %s contains %s of group %q", ErrAddressInUse, prefix, addr, holders.group)
+		}
+	}
+
+	if err := b.store.BindPrefix(ifindex, prefix); err != nil {
+		return fmt.Errorf("binding routed prefix %s: %w", prefix, err)
+	}
+
+	state.routed = append(state.routed, prefix)
+
+	return nil
+}
+
+// sameGroup reports if two interfaces are in the same, named group.
+func (*Binder) sameGroup(a, b *ifaceState) bool {
+	return a != nil && b != nil && a.policy.Group != "" && a.policy.Group == b.policy.Group
+}
+
+// routedElsewhere returns the interface outside the group of state that
+// routes a prefix with the address, if there is one.
+func (b *Binder) routedElsewhere(ifindex int, state *ifaceState, addr netip.Addr) (int, bool) {
+	for other, otherState := range b.ifaces {
+		if other == ifindex || b.sameGroup(state, otherState) {
+			continue
+		}
+
+		for _, routed := range otherState.routed {
+			if routed.Contains(addr) {
+				return other, true
+			}
+		}
+	}
+
+	return 0, false
 }
 
 // bindAssigned binds a static or shared address of a new interface.
@@ -252,6 +345,10 @@ func (b *Binder) bindAssigned(ifindex int, state *ifaceState, addr netip.Addr, s
 
 	if owner, ok := b.owners[addr]; ok {
 		return fmt.Errorf("%w: %s is bound to %d", ErrAddressInUse, addr, owner)
+	}
+
+	if other, ok := b.routedElsewhere(ifindex, state, addr); ok {
+		return fmt.Errorf("%w: %s is routed to %d", ErrAddressInUse, addr, other)
 	}
 
 	holders, isShared := b.shared[addr]
@@ -419,6 +516,19 @@ func (b *Binder) Refresh() error {
 	return errors.Join(errs...)
 }
 
+// Routed returns the routed prefixes of an interface.
+func (b *Binder) Routed(ifindex int) []netip.Prefix {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	state, ok := b.ifaces[ifindex]
+	if !ok {
+		return nil
+	}
+
+	return append([]netip.Prefix(nil), state.routed...)
+}
+
 // Bindings returns the addresses bound to an interface, sorted by address.
 func (b *Binder) Bindings(ifindex int) []Binding {
 	b.mu.Lock()
@@ -538,6 +648,12 @@ func (b *Binder) checkAddress(ifindex int, state *ifaceState, addr netip.Addr) e
 		return nil
 	}
 
+	if other, ok := b.routedElsewhere(ifindex, state, addr); ok {
+		state.stats.RejectedAddressInUse++
+
+		return fmt.Errorf("%w: %s is routed to %d", ErrAddressInUse, addr, other)
+	}
+
 	if !inPrefixes(addr, state.policy.Prefixes) {
 		state.stats.RejectedOutsidePrefixes++
 
@@ -585,6 +701,16 @@ func (b *Binder) unbindAll(ifindex int, state *ifaceState) error {
 			errs = append(errs, err)
 		}
 	}
+
+	for _, prefix := range state.routed {
+		if err := b.store.UnbindPrefix(ifindex, prefix); err != nil {
+			state.stats.StoreErrors++
+
+			errs = append(errs, fmt.Errorf("unbinding routed prefix %s from %d: %w", prefix, ifindex, err))
+		}
+	}
+
+	state.routed = nil
 
 	return errors.Join(errs...)
 }
