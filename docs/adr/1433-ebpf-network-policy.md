@@ -1,4 +1,4 @@
-# 1433. Enforce the network policy of a microVM with eBPF on tcx
+# 1433. Enforce the network policy of a microVM with eBPF on netkit
 
 - Status: proposed
 - Date: 2026-12-04
@@ -24,29 +24,29 @@ Kernel support of the hypervisors that flintlock runs:
 | Cloud Hypervisor | 6.8 or newer (its README) |
 | Firecracker | 5.10, 6.1 and 6.18 (its kernel support policy; 6.18 since v1.16.1) |
 
-tcx, the eBPF attach point that lets several programs share a hook in a defined order with links that a process owns and can pin, is in Linux 6.6 and later. The e2e tests of flintlock run Firecracker v1.16.1 and Cloud Hypervisor v54.1 on Ubuntu runners.
+netkit (ADR 1434, #1434) is the device that connects the network namespace of a microVM to the host on Linux 6.8 and later. Its eBPF attach points let several programs share a hook in a defined order, with links that a process owns and can pin, and only the host namespace can manage them. A netkit pair can drop all traffic while no program is attached. The e2e tests of flintlock run Firecracker v1.16.1 and Cloud Hypervisor v54.1 on Ubuntu runners.
 
-Common distribution kernels: Ubuntu 24.04 has 6.8 (newer with HWE), Debian 13 and RHEL 10 have 6.12. Ubuntu 22.04 GA (5.15), Debian 12 (6.1) and RHEL 9 (5.14) are older than 6.6.
+Common distribution kernels: Ubuntu 24.04 has 6.8 (newer with HWE), Debian 13 and RHEL 10 have 6.12. Ubuntu 22.04 GA (5.15), Debian 12 (6.1) and RHEL 9 (5.14) are older than 6.8.
 
 ## Decision
 
-1. **The network policy of a microVM is enforced by eBPF programs on the host side of the link of the microVM**: attached with tcx to a tap or to the host end of a veth pair, and with the attach points of netkit to a netkit pair (see ADR 1434, #1434). Both are multi-program hooks with a defined order and links that a process owns and can pin. The guard runs first on the hook and checks the source of each frame. The egress program runs after it and checks the destination.
-2. **The minimum host kernel for the policy is 6.6.** On an older host the policy is not available:
+1. **The network policy of a microVM is enforced by eBPF programs attached as `peer` programs to the netkit pair of the microVM** (ADR 1434, #1434). They run on what the microVM sends, before the frame enters the host. The guard runs first and checks the source of each frame. The egress program runs after it and checks the destination. The policy is not attached to taps, veth pairs or macvtap devices.
+2. **The minimum host kernel for the policy is 6.8, the minimum for netkit.** On an older host the policy is not available:
    - flintlockd reports whether the host supports it, as a capability, so that a placement layer such as CAPMVM can choose a host that does;
    - creating a microVM that asks for a policy on a host without support fails. flintlock never runs a microVM without the policy it asked for;
    - microVMs that ask for no policy are not affected.
 
-   There is no fallback to nftables or to tc clsact. One mechanism keeps the behaviour, the tests and the review in one place.
+   There is no fallback to nftables, tcx or tc clsact. One mechanism keeps the behaviour, the tests and the review in one place.
 3. **The policy values and the API field stay as decided in #1329** (`none`, `egress`, `egress-allow-list` with CIDRs and ports). Only the mechanism changes.
-4. **Replies are stateful before the egress program is enabled.** A reply to a connection that a peer opened passes only if the connection exists, through the conntrack kfuncs of the kernel or a flow table that a program on the egress hook of the tap fills. The stateless inbound rules of the spike are not shipped.
+4. **Replies are stateful before the egress program is enabled.** A reply to a connection that a peer opened passes only if the connection exists, through the conntrack kfuncs of the kernel or a flow table that the `primary` program of the netkit pair fills (ADR to follow). The stateless inbound rules of the spike are not shipped.
 5. **The eBPF programs are built in a pinned container** with clang and bpf2go. The generated Go bindings and objects are committed, and `make check-generated` rebuilds them in CI and fails on a difference, as for the other generated code.
 6. **License of the eBPF C sources:** `GPL-2.0-only OR MPL-2.0`, so that the kernel accepts the programs as GPL compatible and they can use helpers that are GPL only. The Go code stays MPL-2.0. (Open question for the maintainers: MPL-2.0 only is possible while the programs use no helper that is GPL only.)
 
 ## Consequences
 
-- ADR 0205 is amended: the egress policy of #1329 is enforced by eBPF on the host side of the link of the microVM, not by nftables rules in its network namespace. The `jailer` profile still creates the network namespace for each microVM.
+- ADR 0205 is amended: the egress policy of #1329 is enforced by eBPF on the netkit pair of the microVM, not by nftables rules in its network namespace. The `jailer` profile still creates the network namespace for each microVM.
 - The decision of #1329 is superseded by this ADR.
-- Hosts for policy-enforced microVMs need Linux 6.6 or later. With Firecracker that is a 6.18 host; every Cloud Hypervisor host qualifies.
-- The e2e tests get a run with a policy for each provider on a host with 6.6 or later. Firecracker is validated on 6.18, which GitHub-hosted runners do not offer, so that run needs a runner or a nested VM with 6.18.
+- Hosts for policy-enforced microVMs need Linux 6.8 or later. With Firecracker that is a 6.18 host; every Cloud Hypervisor host qualifies, because Cloud Hypervisor needs 6.8.
+- The e2e tests get a run with a policy for each provider on a host with 6.8 or later. Firecracker is validated on 6.18, which GitHub-hosted runners do not offer, so that run needs a runner or a nested VM with 6.18.
 - New issues: the capability report, conntrack for replies, generation in `make generate` and `check-generated`, and the e2e run.
-- Where the code lives (in flintlock or in its own repository, item 2 of the review) is decided separately.
+- Where the code lives and which process runs it are decided in a separate ADR.
