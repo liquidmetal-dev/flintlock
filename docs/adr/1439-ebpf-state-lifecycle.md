@@ -14,7 +14,7 @@ The spikes #1431 and #1432 load one instance of the programs for each microVM, p
 
 ## Decision
 
-1. **Each microVM has its own instance of the programs, with its own maps.** The programs read their configuration from a fixed key, not from the index of an interface, so the instances do not depend on the network namespace of the microVM.
+1. **Each microVM has its own instance of the programs, with its own maps.** The programs read their configuration from a fixed key, not from the index of an interface, so the instances do not depend on the network namespace of the microVM. The configuration that does not change while the microVM runs (its tenant ID, segment, MAC and gateway) is read-only data of the instance, set and frozen when the instance is loaded, so that nothing can change it afterwards and tools can read it.
 2. **The maps and links of an instance are pinned in bpffs** under the pin root of flintlockd, in a directory for each microVM, named by its UID.
 3. **After a restart, flintlockd adopts each pinned instance as a whole**: its links and its maps together. If a part is missing or incompatible, it builds a new instance, attaches it before the old one, and removes the old one after: make before break. It never removes the instance of a running microVM to recover from an error.
 4. **An upgrade of flintlockd replaces the programs of adopted instances atomically** on their links, when the layout of the maps is unchanged. A change of the layout uses the make-before-break path of point 3.

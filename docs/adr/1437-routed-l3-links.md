@@ -27,6 +27,7 @@ A netkit pair also has an L3 mode. It carries IP packets with no Ethernet header
 4. **Virtual IPs are routes.** A virtual IP of a group is a route to the primary of the active microVM, or a route with several next hops to all of them. It moves by a change of the route, which the guest announces over BGP (for example kube-vip in BGP mode), or which the layer above flintlock sets through an update of the policy. kube-vip in ARP mode is not supported in a routed segment.
 5. **Anti-spoofing follows the routing table.** The guard on the netkit pair passes a packet only if its source address routes back through the primary of the microVM in the VRF of the segment: a strict reverse-path check, done in eBPF with a lookup in the routing table. The checks of MAC addresses, ARP, neighbour advertisements, DHCP servers and VLAN tags are not needed, because no frame of the guest reaches another guest at L2. There are no bindings to learn or keep in sync.
 6. **The egress policy (ADR 1433) is unchanged.** It runs after the guard on the same hook.
+7. **The `peer` program marks every packet it passes with the tenant ID of the microVM**, in a range of bits of `skb->mark` that flintlock reserves and documents. netkit clears the mark before the program runs when the peer is in another network namespace, so a microVM cannot set or forge it. The host can use the mark: routing can select the table of the segment by mark, and conntrack, tc and a program on the uplink of the fabric can match on it. The other bits of the mark stay free for other tools.
 
 ## Consequences
 
@@ -35,4 +36,5 @@ A netkit pair also has an L3 mode. It carries IP packets with no Ethernet header
 - Clusters that mix microVMs and bare-metal machines work when the bare-metal machines are on the routed fabric, for example announcing their own routes over BGP. A bare-metal machine on a flat L2 network with the microVMs needs a bridged segment, or a host that routes for it.
 - flintlock manages host routes in the VRF of a segment. The VRF itself, and the routing agent that announces routes, stay outside flintlock (see ADR 1436, #1436).
 - ADR 1438 (#1438) applies to bridged segments. In a routed segment, the addresses of a microVM are exactly its routes, and nothing is learned.
-- The spike, after acceptance, adds: the adapter program on the tap with Firecracker and Cloud Hypervisor, a netkit pair in L3 mode, the reverse-path check against a VRF, and a virtual IP that moves between two microVMs by a route change.
+- The spike, after acceptance, adds: the adapter program on the tap with Firecracker and Cloud Hypervisor, a netkit pair in L3 mode, the reverse-path check against a VRF, a virtual IP that moves between two microVMs by a route change, and the tenant mark reaching the routing of the host.
+- Tenant identity is visible with the standard tools of the host: the VRF of the netkit primary, its default policy, the netkit links of its programs, and the mark of its packets.
