@@ -49,4 +49,4 @@ Common distribution kernels: Ubuntu 24.04 has 6.8 (newer with HWE), Debian 13 an
 - Hosts for policy-enforced microVMs need Linux 6.8 or later. With Firecracker that is a 6.18 host; every Cloud Hypervisor host qualifies, because Cloud Hypervisor needs 6.8.
 - The e2e tests get a run with a policy for each provider on a host with 6.8 or later. Firecracker is validated on 6.18, which GitHub-hosted runners do not offer, so that run needs a runner or a nested VM with 6.18.
 - New issues: the capability report, conntrack for replies, generation in `make generate` and `check-generated`, and the e2e run.
-- Where the code lives and which process runs it are decided in a separate ADR.
+- Where the code lives is decided once the code is accepted, not by this ADR.
