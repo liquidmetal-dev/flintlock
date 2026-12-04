@@ -30,7 +30,7 @@ Common distribution kernels: Ubuntu 24.04 has 6.8 (newer with HWE), Debian 13 an
 
 ## Decision
 
-1. **The network policy of a microVM is enforced by eBPF programs attached with tcx** to the host side of the link of the microVM: a tap, or the host end of the device that connects the network namespace of the microVM to the host (see ADR 1434, #1434). The guard runs first on the hook and checks the source of each frame. The egress program runs after it and checks the destination.
+1. **The network policy of a microVM is enforced by eBPF programs on the host side of the link of the microVM**: attached with tcx to a tap or to the host end of a veth pair, and with the attach points of netkit to a netkit pair (see ADR 1434, #1434). Both are multi-program hooks with a defined order and links that a process owns and can pin. The guard runs first on the hook and checks the source of each frame. The egress program runs after it and checks the destination.
 2. **The minimum host kernel for the policy is 6.6.** On an older host the policy is not available:
    - flintlockd reports whether the host supports it, as a capability, so that a placement layer such as CAPMVM can choose a host that does;
    - creating a microVM that asks for a policy on a host without support fails. flintlock never runs a microVM without the policy it asked for;

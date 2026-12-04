@@ -13,7 +13,7 @@ ADR 0205 gives each microVM its own network namespace under the `jailer` isolati
 Options:
 
 - **veth pair:** works on every kernel. A packet that crosses it is queued to the backlog of the other side, which adds latency and CPU cost for each packet.
-- **netkit pair:** a device pair for crossing network namespaces, in Linux 6.7 and later, built for this purpose (Cilium uses it for pods). Its eBPF programs run as part of transmit, so a program that redirects can send a packet straight to the physical interface without the backlog queue that veth uses. In plain pass-through it behaves much like veth. It has an L2 mode, which keeps Ethernet headers.
+- **netkit pair:** a device pair for crossing network namespaces, in Linux 6.7 and later, built for this purpose (Cilium uses it for pods). Its eBPF programs run as part of transmit, so a program that redirects can send a packet straight to the physical interface without the backlog queue that veth uses. In plain pass-through it behaves much like veth. It has an L2 mode, which keeps Ethernet headers. Programs attach to the pair only through its host side, with their own attach points: `peer` programs run on what the far end of the pair transmits, and `primary` programs on what goes towards it. Nothing in the other namespace can see or detach them. A pair can be created with a default policy of drop, which applies while no program is attached.
 - **macvtap or ipvlan moved into the namespace:** traffic leaves through the physical interface and skips the host, its routing and its policy. It does not suit hosts that route or filter for tenants.
 
 Inside the namespace, the tap and the end of the pair are joined with tc redirects in both directions, as the tc-redirect-tap CNI plugin does for firecracker-containerd and Kata Containers. The namespace has no IP address, so a compromised VMM has no network of its own if it also runs without `CAP_NET_RAW`.
@@ -25,7 +25,8 @@ Host kernels: Cloud Hypervisor supports 6.8 or newer. Firecracker validates 5.10
 1. **On hosts with Linux 6.7 or later, the network namespace of a microVM is connected to the host with a netkit pair in L2 mode.** The peer is in the namespace of the microVM and is joined to its tap with tc redirects. The primary is on the host, where the host network (bridge, VRF or routing) connects it.
 2. **On older hosts, a veth pair is used the same way.**
 3. **flintlockd detects support for netkit when it starts** (by creating a netkit pair in a temporary namespace) and reports it with its capabilities. The device does not change the API or the guest.
-4. **The eBPF network policy attaches to the host end of the pair**, the netkit primary or the host end of the veth. It does not need to know the namespace of the microVM.
+4. **On a netkit pair, the eBPF network policy attaches with the attach points of netkit.** The guard and the egress program are `peer` programs on the netkit primary, so they run on what the microVM sends before the frame enters the host, and only the host namespace can manage them. The pair is created with a default policy of drop, so the microVM has no traffic while no program is attached: before the guard is attached, or after a crash before its links are pinned.
+5. **On a veth pair, the eBPF network policy attaches with tcx to the host end.** In both cases the policy does not need to know the namespace of the microVM.
 
 Together with ADR 1433 (#1433):
 
@@ -40,7 +41,9 @@ For Firecracker this means netkit and the policy on 6.18 hosts, and veth without
 ## Consequences
 
 - #206 creates, for each microVM: the namespace, the tap in it, the pair (netkit or veth) and the tc redirects, and attaches the primary or the host end to the host network.
-- Before this is accepted, a spike checks three points on a 6.7+ host with Firecracker and with Cloud Hypervisor: a frame from the tap reaches the ingress hook of the netkit primary, the tc redirects work with a netkit peer in L2 mode, and the anti-spoofing guard learns and probes through it. The same layout with a veth pair is tested in #1432.
+- Once this ADR is accepted, and before #206 is implemented, a spike checks on a 6.7+ host with Firecracker and with Cloud Hypervisor: `peer` programs on the netkit primary see the frames of the tap after the tc redirect, the default policy of drop holds while no program is attached, the tc redirects work with a netkit peer in L2 mode, and the anti-spoofing guard learns and probes through the pair. The same layout with a veth pair is tested in #1432.
+- In a `peer` program, the interface of a packet is the peer, whose index in the namespace of the microVM is the same small number for every microVM. Each guest has its own instance of the programs, so their maps do not collide, but the programs look up their configuration by a fixed key rather than by the index of the interface.
+- With netkit, the egress program can later redirect an allowed frame straight to the physical interface, which skips the backlog queue. That is an optimisation, not part of this decision.
 - The e2e tests run the `jailer` profile with netkit where the runner supports it, and with veth otherwise.
 - With CNI (#14), the same layout is the chain of a microVM: a pair, tc-redirect-tap and, optionally, the policy plugin.
 - Later, the tc redirects inside the namespace can be replaced by an eBPF program on the netkit peer. That is not part of this decision.
