@@ -70,6 +70,18 @@ func TestValidateTLSConfig(t *testing.T) {
 			},
 		},
 		{
+			name: "when the ClientCAFile is set but ValidateClient is not set, an error should be returned",
+			tlsConfig: config.TLSConfig{
+				CertFile:     tempFile.Name(),
+				KeyFile:      tempFile.Name(),
+				ClientCAFile: tempFile.Name(),
+			},
+			expected: func(g *WithT, err error) {
+				g.Expect(err).To(HaveOccurred())
+				g.Expect(err.Error()).To(ContainSubstring("client CA file is set but client certificate validation is not enabled"))
+			},
+		},
+		{
 			name: "when the given CertFile is not an existing file, an error should be returned",
 			tlsConfig: config.TLSConfig{
 				CertFile: "certfile",

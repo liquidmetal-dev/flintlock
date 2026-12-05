@@ -45,6 +45,10 @@ func (t TLSConfig) Validate() error {
 		return errClientCARequired
 	}
 
+	if !t.ValidateClient && isSet(t.ClientCAFile) {
+		return errClientCAWithoutValidate
+	}
+
 	if _, err := os.Stat(t.CertFile); errors.Is(err, os.ErrNotExist) {
 		return newCertMissingError("certificate file", t.CertFile)
 	}
