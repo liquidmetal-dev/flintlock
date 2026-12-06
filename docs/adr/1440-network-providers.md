@@ -59,7 +59,7 @@ Other runtimes that put a VM behind a device made by a CNI plugin take the appro
 ## Consequences
 
 - The API gets a field that names the network of an interface. It needs the issues that AGENTS.md lists in brigade, battery, controller-pkg and fl. ADR 1441 (#1441) records the fields and RPCs that the spike adds for networks.
-- In the spike, a microVM on a routed network has that interface only, with a static or allocated address, since its namespace holds the link of one interface. The API does not show an allocated address yet.
+- In the spike, a microVM on a routed network has that interface only, with a static or allocated address, since its namespace holds the link of one interface. The status of the microVM shows an allocated address (ADR 1441).
 - #14 is resolved by IPAM plugins and chained networks, not by a CNI chain for every microVM.
 - CAPMVM keeps passing addresses through the API, or leaves them to the IPAM plugin of the network.
 - flintlockd depends on libcni, and on the CNI plugins that a network names.

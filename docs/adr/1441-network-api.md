@@ -34,6 +34,8 @@ Two earlier decisions bear on it:
 
    flintlockd checks them when it creates the microVM, before it builds anything. It refuses a port that another microVM forwards, a shared address of another group, and a static address or MAC that another microVM has on the same network.
 
+   A network that allocates gives an interface without a static address an IPv4 address, and a network with an IPv6 prefix gives each new guest without a static IPv6 address an IPv6 address. Both stay for the life of the microVM, and its status shows them: `NetworkInterfaceStatus.address` (field 4), the IPv4 address with the prefix of the network, and `address6` (field 5), the IPv6 address as a /128.
+
 2. **An egress policy is a structured message with a mode, refining #1329.**
 
    | #1329 | `EgressPolicy.Mode` | Meaning |
@@ -86,7 +88,6 @@ Two earlier decisions bear on it:
 ## Consequences
 
 - **An older flintlockd ignores the new fields.** A client that sends `network` and `egress` to it gets a plain tap with no policy, and no error. Such a flintlockd lists no networks in `ServerInfo` (point 6), so a client that checks the list first never relies on a policy that is not there.
-- The API does not yet show an address that a routed network allocated.
 - Anyone who may call the API may change the policy of any microVM, as they may already create or delete one. The log of each change records the caller.
 - ADR 0234 is amended for the egress policy and rate limit, and gets a note that points here on acceptance.
 - Issues for brigade, battery, controller-pkg and fl, as AGENTS.md asks, at the time of the upstream PR:
