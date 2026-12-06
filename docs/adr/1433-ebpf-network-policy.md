@@ -37,7 +37,7 @@ Common distribution kernels: Ubuntu 24.04 has 6.8 (newer with HWE), Debian 13 an
    - microVMs that ask for no policy are not affected.
 
    There is no fallback to nftables, tcx or tc clsact. One mechanism keeps the behaviour, the tests and the review in one place.
-3. **The policy values and the API field stay as decided in #1329** (`none`, `egress`, `egress-allow-list` with CIDRs and ports). Only the mechanism changes.
+3. **The policy values refine those of #1329, as ADR 1441 (#1441) records.** `none`, `egress` and `egress-allow-list` become the modes `NONE`, `INTERNET` and `ALLOW` of a structured egress policy on the interface, with `NETWORK` for the policy of its network, deny rules, and rules by name. This ADR changes the mechanism.
 4. **Replies are stateful before the egress program is enabled.** A reply to a connection that a peer opened passes only if the connection exists, through the conntrack kfuncs of the kernel or a flow table that the `primary` program of the netkit pair fills (ADR to follow). The stateless inbound rules of the spike are not shipped.
 5. **The eBPF programs are built in a pinned container** with clang and bpf2go. The generated Go bindings and objects are committed, and `make check-generated` rebuilds them in CI and fails on a difference, as for the other generated code.
 6. **License of the eBPF C sources:** `GPL-2.0-only OR MPL-2.0`, so that the kernel accepts the programs as GPL compatible and they can use helpers that are GPL only. The Go code stays MPL-2.0. (Open question for the maintainers: MPL-2.0 only is possible while the programs use no helper that is GPL only.)
