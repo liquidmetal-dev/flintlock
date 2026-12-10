@@ -2746,3 +2746,34 @@ func TestRequestsOfTheSnapshotHelpersHaveADeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestProcessHasOpenFile(t *testing.T) {
+	RegisterTestingT(t)
+
+	dir := t.TempDir()
+	openPath := filepath.Join(dir, "open.rw")
+	closedPath := filepath.Join(dir, "closed.rw")
+
+	openFile, err := os.Create(openPath)
+	Expect(err).NotTo(HaveOccurred())
+
+	defer openFile.Close()
+
+	Expect(os.WriteFile(closedPath, []byte("data"), 0o600)).To(Succeed())
+
+	pid := os.Getpid()
+
+	hasOpen, err := u.ProcessHasOpenFile(pid, openPath)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(hasOpen).To(BeTrue())
+
+	hasClosed, err := u.ProcessHasOpenFile(pid, closedPath)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(hasClosed).To(BeFalse())
+
+	Expect(openFile.Close()).To(Succeed())
+
+	hasAfterClose, err := u.ProcessHasOpenFile(pid, openPath)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(hasAfterClose).To(BeFalse())
+}
