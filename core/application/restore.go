@@ -150,6 +150,7 @@ func checkRestoreRequest(req *models.MicroVM) error {
 		{"metadata", len(spec.Metadata) > 0},
 		{"allow_guest_agent", spec.AllowGuestAgent},
 		{"cpu_config", spec.CPUConfig != nil},
+		{"balloon", spec.Balloon != nil},
 	}
 
 	for _, field := range fields {
