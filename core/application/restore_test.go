@@ -343,6 +343,7 @@ func TestApp_CreateMicroVM_RestoreRejectsSpecChanges(t *testing.T) {
 		{"metadata", "metadata", func(vm *models.MicroVM) { vm.Spec.Metadata = map[string]string{"a": "b"} }},
 		{"guest agent", "allow_guest_agent", func(vm *models.MicroVM) { vm.Spec.AllowGuestAgent = true }},
 		{"cpu config", "cpu_config", func(vm *models.MicroVM) { vm.Spec.CPUConfig = &models.CPUConfig{} }},
+		{"balloon", "balloon", func(vm *models.MicroVM) { vm.Spec.Balloon = &models.Balloon{} }},
 		{"id", "id", func(vm *models.MicroVM) {
 			vmid, _ := models.NewVMID("other", "ns1", "")
 			vm.ID = *vmid
