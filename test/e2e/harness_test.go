@@ -854,6 +854,7 @@ func TestE2ETestsSkipWhenTheEnvironmentIsLeftRunning(t *testing.T) {
 		{name: "TestE2EGuestWithoutInit", test: TestE2EGuestWithoutInit},
 		{name: "TestE2ECloudHypervisorVirtioFS", test: TestE2ECloudHypervisorVirtioFS},
 		{name: "TestE2EFirecrackerSnapshotRestore", test: TestE2EFirecrackerSnapshotRestore},
+		{name: "TestE2ECloudHypervisorSnapshotRestore", test: TestE2ECloudHypervisorSnapshotRestore},
 	}
 
 	leftRunning := environmentLeftRunning
@@ -2586,8 +2587,14 @@ func TestSaveSnapshotFiles(t *testing.T) {
 	dir := t.TempDir()
 	snapshotDir := filepath.Join(dir, "snapshot")
 	g.Expect(os.MkdirAll(filepath.Join(snapshotDir, "refs"), 0o700)).To(Succeed())
+	g.Expect(os.MkdirAll(filepath.Join(snapshotDir, "vmstate"), 0o700)).To(Succeed())
 
-	for _, name := range []string{"descriptor.json", "spec.json", "record.json", "memory", "vmstate", "root.rw"} {
+	for _, name := range []string{
+		"descriptor.json", "spec.json", "record.json", "memory", "root.rw",
+		filepath.Join("vmstate", "config.json"),
+		filepath.Join("vmstate", "state.json"),
+		filepath.Join("vmstate", "memory-ranges"),
+	} {
 		g.Expect(os.WriteFile(filepath.Join(snapshotDir, name), []byte(name), 0o600)).To(Succeed())
 	}
 
@@ -2597,11 +2604,19 @@ func TestSaveSnapshotFiles(t *testing.T) {
 
 	saved, err := u.SaveSnapshotFiles(snapshotDir, dest)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(saved).To(ConsistOf("descriptor.json", "spec.json", "record.json"))
+	g.Expect(saved).To(ConsistOf(
+		"descriptor.json", "spec.json", "record.json",
+		filepath.Join("vmstate", "config.json"),
+		filepath.Join("vmstate", "state.json"),
+	))
 
 	names, err := u.DirEntries(dest)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(names).To(Equal([]string{"descriptor.json", "record.json", "spec.json"}))
+	g.Expect(names).To(Equal([]string{"descriptor.json", "record.json", "spec.json", "vmstate"}))
+
+	nested, err := u.DirEntries(filepath.Join(dest, "vmstate"))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(nested).To(Equal([]string{"config.json", "state.json"}))
 
 	saved, err = u.SaveSnapshotFiles(filepath.Join(dir, "gone"), dest)
 	g.Expect(err).NotTo(HaveOccurred())
