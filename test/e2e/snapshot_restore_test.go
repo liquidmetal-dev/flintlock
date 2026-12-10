@@ -30,9 +30,15 @@ import (
 )
 
 const (
-	// snapshotMaxPause is the --snapshot-max-pause of flintlockd. The gap in
-	// the counter of the source around the snapshot has to be shorter.
+	// snapshotMaxPause is the --snapshot-max-pause of flintlockd.
 	snapshotMaxPause = 10 * time.Second
+	// counterScheduleSlack allows for guest scheduling and shell overhead
+	// around the counter's sleep between samples.
+	counterScheduleSlack = time.Second
+	// maxCounterGap is the longest gap allowed between two counter lines
+	// around the snapshot: --snapshot-max-pause plus one sampling interval
+	// and scheduling overhead.
+	maxCounterGap = snapshotMaxPause + u.CounterInterval + counterScheduleSlack
 
 	// The memory of the guest is written to the snapshot while the source is
 	// paused, so it is the smallest which flintlockd accepts.
@@ -308,9 +314,10 @@ func (s *snapshotRun) verifySnapshot() {
 	log.Printf("TEST INFO: the longest gap in the counter of the source is %s, between the lines %q and %q",
 		gap, lines[gapAt].Text, lines[gapAt+1].Text)
 
-	Expect(gap).To(BeNumerically("<", snapshotMaxPause),
-		"the counter of the source stopped for %s, between the lines %q and %q, which is longer than the "+
-			"--snapshot-max-pause of %s", gap, lines[gapAt].Text, lines[gapAt+1].Text, snapshotMaxPause)
+	Expect(gap).To(BeNumerically("<", maxCounterGap),
+		"the counter of the source stopped for %s, between the lines %q and %q, which is longer than "+
+			"--snapshot-max-pause (%s) plus %s for counter sampling and scheduling",
+		gap, lines[gapAt].Text, lines[gapAt+1].Text, snapshotMaxPause, u.CounterInterval+counterScheduleSlack)
 
 	log.Printf("TEST STEP: checking the files of the snapshot in %s", s.snapshotDir)
 	verifySnapshotFiles(s.snapshotDir, s.source, s.sourceSpec, s.provider, s.requested, readyAt, s.labels)
@@ -822,6 +829,11 @@ func verifyRestoredAreSeparate(
 		Expect(err).NotTo(HaveOccurred())
 		Expect(sameBase).To(BeTrue(), "%s and the snapshot do not resolve to the same base", volumes.BaseLink)
 
+		openedOwn, err := u.ProcessHasOpenFile(vm.pid, volumes.RWDisk)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(openedOwn).To(BeTrue(),
+			"VMM pid %d of %s does not have its writable disk %s open", vm.pid, vm, volumes.RWDisk)
+
 		for other, disk := range disks {
 			same, err := u.SameInode(volumes.RWDisk, disk)
 			Expect(err).NotTo(HaveOccurred())
@@ -853,6 +865,19 @@ func verifyRestoredAreSeparate(
 			vm, volumes.RWDisk, hostDevices, vmSockets)
 
 		guestRun(client, vm, fmt.Sprintf("echo '%s' > %s/%s%s && sync", vm.uid, guestDir, guestOwnPrefix, vm.name))
+	}
+
+	for _, vm := range vms {
+		for other, disk := range disks {
+			if other == vm.String() {
+				continue
+			}
+
+			openedOther, err := u.ProcessHasOpenFile(vm.pid, disk)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(openedOther).To(BeFalse(),
+				"VMM pid %d of %s has the writable disk %s of %s open", vm.pid, vm, disk, other)
+		}
 	}
 
 	for _, vm := range vms {

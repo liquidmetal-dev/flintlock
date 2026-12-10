@@ -49,6 +49,9 @@ const (
 	// The exec of the guest-agent ends a command which runs for longer.
 	execTimeoutSeconds = 20
 
+	// CounterInterval is how long the guest counter sleeps between samples.
+	CounterInterval = time.Second
+
 	// counterFields are the fields of a line of the counter of the guest: the
 	// count, the wall clock and the uptime of the guest.
 	counterFields = 3
@@ -234,13 +237,13 @@ type CounterLine struct {
 }
 
 // CounterScript returns a script which starts a counter in the guest. It
-// appends a line to the file once a second, with the count, the wall clock
-// and the uptime. The counter runs as a unit of systemd, so that it does not
-// end with the exec which starts it.
+// appends a line to the file once every CounterInterval, with the count, the
+// wall clock and the uptime. The counter runs as a unit of systemd, so that it
+// does not end with the exec which starts it.
 func CounterScript(unit, file string) string {
 	return fmt.Sprintf(`mkdir -p %[1]s && systemd-run --unit %[2]s --collect /bin/sh -c `+
-		`'n=0; while :; do n=$((n+1)); echo "$n $(date +%%s.%%N) $(cut -d" " -f1 /proc/uptime)" >> %[3]s; sleep 1; done'`,
-		filepath.Dir(file), unit, file)
+		`'n=0; while :; do n=$((n+1)); echo "$n $(date +%%s.%%N) $(cut -d" " -f1 /proc/uptime)" >> %[3]s; sleep %[4]d; done'`,
+		filepath.Dir(file), unit, file, int(CounterInterval/time.Second))
 }
 
 // ParseCounter returns the lines of the file of a counter. A last line
@@ -508,4 +511,40 @@ func PathsWith(root string, texts ...string) ([]string, error) {
 	}
 
 	return found, nil
+}
+
+// ProcessHasOpenFile reports whether the process pid has an open file
+// descriptor referring to the same file (device and inode) as path.
+func ProcessHasOpenFile(pid int, path string) (bool, error) {
+	targetInfo, err := os.Stat(path)
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", path, err)
+	}
+
+	fdDir := fmt.Sprintf("/proc/%d/fd", pid)
+
+	entries, err := os.ReadDir(fdDir)
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", fdDir, err)
+	}
+
+	for _, entry := range entries {
+		fdPath := filepath.Join(fdDir, entry.Name())
+
+		fdInfo, err := os.Stat(fdPath)
+		if err != nil {
+			// Skip descriptors that closed between ReadDir and Stat.
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+
+			return false, fmt.Errorf("reading %s: %w", fdPath, err)
+		}
+
+		if os.SameFile(targetInfo, fdInfo) {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
