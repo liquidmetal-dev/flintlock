@@ -19,6 +19,12 @@ import (
 	"github.com/liquidmetal-dev/flintlock/pkg/planner"
 )
 
+// restoreReadyPollInterval is the time between two checks of the VMM or the
+// guest-agent during a snapshot restore. A restored guest answers within
+// milliseconds, so a shorter interval avoids a 250ms stall if the first probe
+// races with the VMM resuming.
+const restoreReadyPollInterval = 20 * time.Millisecond
+
 type CreateOrUpdatePlanInput struct {
 	StateDirectory         string
 	SocketDirectory        string
@@ -98,7 +104,7 @@ func (p *microvmCreateOrUpdatePlan) Create(ctx context.Context) ([]planner.Proce
 	}
 
 	// Images
-	if err := p.addImageSteps(ctx, p.vm, ports); err != nil {
+	if err := p.addImageSteps(ctx, p.vm, provider, ports); err != nil {
 		return nil, fmt.Errorf("adding image steps: %w", err)
 	}
 	if len(p.vm.Spec.AdditionalVolumes) > 0 {
@@ -134,7 +140,7 @@ func (p *microvmCreateOrUpdatePlan) Create(ctx context.Context) ([]planner.Proce
 		return nil, fmt.Errorf("adding vmm running step: %w", err)
 	}
 
-	if err := p.addStep(ctx, p.guestAgentReadyStep(provider, ports)); err != nil {
+	if err := p.addStep(ctx, p.guestAgentReadyStep(provider, ports, defaults.ReadyPollInterval)); err != nil {
 		return nil, fmt.Errorf("adding guest-agent ready step: %w", err)
 	}
 
@@ -181,7 +187,7 @@ func (p *microvmCreateOrUpdatePlan) addRestoreSteps(
 
 	vmmWait := microvm.WaitConfig{
 		Timeout:  p.vmmStartTimeout,
-		Interval: defaults.ReadyPollInterval,
+		Interval: restoreReadyPollInterval,
 		Clock:    svcs.Clock,
 	}
 
@@ -189,7 +195,7 @@ func (p *microvmCreateOrUpdatePlan) addRestoreSteps(
 		runtime.NewVolumeRestore(&p.vm.ID, root, rootStatus, snapshotDir, svcs.VolumeService, svcs.FileSystem),
 		snapshot.NewAddRef(p.vm, svcs.SnapshotRepo),
 		microvm.NewRestoreStep(p.vm, provider, snapshotDir, vmmWait),
-		p.guestAgentReadyStep(provider, svcs),
+		p.guestAgentReadyStep(provider, svcs, restoreReadyPollInterval),
 		microvm.NewRestoredStep(p.vm, svcs.EventService),
 	}
 
@@ -205,10 +211,11 @@ func (p *microvmCreateOrUpdatePlan) addRestoreSteps(
 func (p *microvmCreateOrUpdatePlan) guestAgentReadyStep(
 	provider ports.MicroVMService,
 	svcs *ports.Collection,
+	interval time.Duration,
 ) planner.Procedure {
 	agentWait := microvm.WaitConfig{
 		Timeout:  p.guestAgentReadyTimeout,
-		Interval: defaults.ReadyPollInterval,
+		Interval: interval,
 		Clock:    svcs.Clock,
 	}
 
@@ -263,6 +270,7 @@ func (p *microvmCreateOrUpdatePlan) addVirtioFSSteps(ctx context.Context,
 
 func (p *microvmCreateOrUpdatePlan) addImageSteps(ctx context.Context,
 	vm *models.MicroVM,
+	provider ports.MicroVMService,
 	svcs *ports.Collection,
 ) error {
 	imageSvc := svcs.ImageService
@@ -285,6 +293,15 @@ func (p *microvmCreateOrUpdatePlan) addImageSteps(ctx context.Context,
 		}
 	}
 
+	needBoot, err := p.needsBootImages(ctx, provider)
+	if err != nil {
+		return err
+	}
+
+	if !needBoot {
+		return nil
+	}
+
 	if string(vm.Spec.Kernel.Image) != "" {
 		if err := p.addStep(ctx, runtime.NewKernelMount(vm, imageSvc)); err != nil {
 			return fmt.Errorf("adding kernel mount step: %w", err)
@@ -298,6 +315,25 @@ func (p *microvmCreateOrUpdatePlan) addImageSteps(ctx context.Context,
 	}
 
 	return nil
+}
+
+// needsBootImages reports whether the plan needs to pull and mount the kernel
+// and initrd images. A restored microvm boots from its snapshot memory, so it
+// needs them only if its VMM stops and has to cold-boot.
+func (p *microvmCreateOrUpdatePlan) needsBootImages(
+	ctx context.Context,
+	provider ports.MicroVMService,
+) (bool, error) {
+	if p.vm.Spec.SnapshotSource == nil {
+		return true, nil
+	}
+
+	state, err := provider.State(ctx, p.vm.ID.String())
+	if err != nil {
+		return false, fmt.Errorf("checking if microvm is running: %w", err)
+	}
+
+	return state != ports.MicroVMStateRunning && state != ports.MicroVMStatePaused, nil
 }
 
 // addRootVolumeStep adds the step that provisions the root volume. A root in
