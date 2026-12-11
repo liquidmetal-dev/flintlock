@@ -7,17 +7,21 @@
 package inject
 
 import (
+	"context"
 	"github.com/liquidmetal-dev/flintlock/core/application"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/containerd"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/controllers"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/godisk"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/hostinfo"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/microvm"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/snapshot/local"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/ulid"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/virtiofs"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/volume/overlay"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/vsockexec"
 	"github.com/liquidmetal-dev/flintlock/internal/config"
 	"github.com/liquidmetal-dev/flintlock/internal/version"
 	"github.com/liquidmetal-dev/flintlock/pkg/defaults"
@@ -61,7 +65,13 @@ func InitializePorts(cfg *config.Config, volumeCaps microvm.VolumeCapabilities) 
 	if err != nil {
 		return nil, err
 	}
-	collection := appPorts(microVMRepository, v, eventService, idService, networkService, imageService, fs, diskService, virtioFSService, portsVolumeService)
+	hostinfoConfig := hostInfoConfig(cfg)
+	hostInfoService := hostinfo.New(hostinfoConfig)
+	portsSnapshotRepository, err := snapshotRepository(cfg)
+	if err != nil {
+		return nil, err
+	}
+	collection := appPorts(microVMRepository, v, eventService, idService, networkService, imageService, fs, diskService, virtioFSService, portsVolumeService, hostInfoService, portsSnapshotRepository)
 	return collection, nil
 }
 
@@ -79,12 +89,27 @@ func InializeController(app application.App, ports2 *ports.Collection) *controll
 	return microVMController
 }
 
+func InitializeSnapshotController(app application.App, ports2 *ports.Collection) *controllers.SnapshotController {
+	eventService := eventSvcFromScope(ports2)
+	reconcileSnapshotsUseCase := snapshotReconcileUCFromApp(app)
+	snapshotQueryUseCases := snapshotQueryUCFromApp(app)
+	snapshotController := controllers.NewSnapshotController(eventService, reconcileSnapshotsUseCase, snapshotQueryUseCases)
+	return snapshotController
+}
+
 func InitializeGRPCServer(cfg *config.Config, app application.App, startTime time.Time) ports.MicroVMGRPCService {
 	microVMCommandUseCases := commandUCFromApp(app)
 	microVMQueryUseCases := queryUCFromApp(app)
 	grpcInfoConfig := infoConfig(cfg, startTime)
 	microVMGRPCService := grpc.NewServer(microVMCommandUseCases, microVMQueryUseCases, grpcInfoConfig)
 	return microVMGRPCService
+}
+
+func InitializeSnapshotGRPCServer(app application.App) ports.SnapshotGRPCService {
+	snapshotCommandUseCases := snapshotCommandUCFromApp(app)
+	snapshotQueryUseCases := snapshotQueryUCFromApp(app)
+	snapshotGRPCService := grpc.NewSnapshotServer(snapshotCommandUseCases, snapshotQueryUseCases)
+	return snapshotGRPCService
 }
 
 func InitializeExecGRPCServer(app application.App) ports.MicroVMExecGRPCService {
@@ -137,23 +162,32 @@ func overlayConfig(cfg *config.Config) overlay.Config {
 	}
 }
 
+func snapshotRepository(cfg *config.Config) (ports.SnapshotRepository, error) {
+	return local.New(context.Background(), cfg.StateRootDir)
+}
+
 func volumeService(cfg overlay.Config, source overlay.LayerSource) (ports.VolumeService, error) {
 	return overlay.NewService(cfg, source)
 }
 
 func appConfig(cfg *config.Config) *application.Config {
 	return &application.Config{
-		RootStateDir:       cfg.StateRootDir,
-		SocketDir:          cfg.SocketDir,
-		MaximumRetry:       cfg.MaximumRetry,
-		DefaultProvider:    cfg.DefaultVMProvider,
-		OverlayInitrdImage: cfg.EffectiveOverlayInitrdImage(version.Version),
+		RootStateDir:           cfg.StateRootDir,
+		SocketDir:              cfg.SocketDir,
+		MaximumRetry:           cfg.MaximumRetry,
+		DefaultProvider:        cfg.DefaultVMProvider,
+		OverlayInitrdImage:     cfg.EffectiveOverlayInitrdImage(version.Version),
+		VMMStartTimeout:        cfg.VMMStartTimeout,
+		GuestAgentReadyTimeout: cfg.GuestAgentReadyTimeout,
+		SnapshotMaxPause:       cfg.SnapshotMaxPause,
+		StartedAt:              cfg.StartedAt,
 	}
 }
 
-func appPorts(repo ports.MicroVMRepository, providers map[string]ports.MicroVMService, es ports.EventService, is ports.IDService, ns ports.NetworkService, ims ports.ImageService, fs afero.Fs, ds ports.DiskService, vfs ports.VirtioFSService, vs ports.VolumeService) *ports.Collection {
+func appPorts(repo ports.MicroVMRepository, providers map[string]ports.MicroVMService, es ports.EventService, is ports.IDService, ns ports.NetworkService, ims ports.ImageService, fs afero.Fs, ds ports.DiskService, vfs ports.VirtioFSService, vs ports.VolumeService, his ports.HostInfoService, sr ports.SnapshotRepository) *ports.Collection {
 	return &ports.Collection{
 		Repo:              repo,
+		SnapshotRepo:      sr,
 		MicrovmProviders:  providers,
 		EventService:      es,
 		IdentifierService: is,
@@ -164,6 +198,8 @@ func appPorts(repo ports.MicroVMRepository, providers map[string]ports.MicroVMSe
 		DiskService:       ds,
 		VirtioFSService:   vfs,
 		VolumeService:     vs,
+		HostInfoService:   his,
+		GuestAgent:        vsockexec.NewPinger(),
 	}
 }
 
@@ -181,4 +217,24 @@ func queryUCFromApp(app application.App) ports.MicroVMQueryUseCases {
 
 func commandUCFromApp(app application.App) ports.MicroVMCommandUseCases {
 	return app
+}
+
+func snapshotQueryUCFromApp(app application.App) ports.SnapshotQueryUseCases {
+	return app
+}
+
+func snapshotReconcileUCFromApp(app application.App) ports.ReconcileSnapshotsUseCase {
+	return app
+}
+
+func snapshotCommandUCFromApp(app application.App) ports.SnapshotCommandUseCases {
+	return app
+}
+
+func hostInfoConfig(cfg *config.Config) hostinfo.Config {
+	return hostinfo.Config{
+		FirecrackerBin:     cfg.FirecrackerBin,
+		CloudHypervisorBin: cfg.CloudHypervisorBin,
+		CPUInfoPath:        hostinfo.DefaultCPUInfoPath,
+	}
 }

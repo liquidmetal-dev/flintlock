@@ -101,6 +101,18 @@ does this with `zot` on port 5000.
   directory of the MicroVM, and that both are gone after the delete, which
   leaves the shared directory as it was. It is skipped when `cloudhypervisor`
   is not one of the providers.
+- `TestE2EFirecrackerPauseResume`: creates a MicroVM with the firecracker
+  provider and checks that Firecracker listens on `firecracker.sock` in the
+  socket directory of the MicroVM. While the guest boots, the test pauses the
+  MicroVM through the provider of flintlockd, checks that the provider reports
+  it as paused and that its console does not grow, then resumes it, checks that
+  the provider reports it as running, and waits for the guest to finish its
+  boot. It is skipped when `firecracker` is not one of the providers.
+- `TestE2ECloudHypervisorPauseResume`: does the same steps as
+  `TestE2EFirecrackerPauseResume` with the cloudhypervisor provider. It checks
+  that Cloud Hypervisor listens on `cloudhypervisor.sock` in the socket
+  directory of the MicroVM. It is skipped when `cloudhypervisor` is not one of
+  the providers.
 - `TestE2EGuestWithoutInit`: creates a MicroVM whose root volume has no init,
   with each of the providers. The kernel of the guest boots, mounts the root
   volume, panics and reboots, which the test reads from the console. The
@@ -116,6 +128,46 @@ does this with `zot` on port 5000.
   skipped without the `overlay.initrd.image` flag, and a subtest is skipped
   when its provider is not one of the providers. See
   [What shows that a root is an overlay](#what-shows-that-a-root-is-an-overlay).
+- `TestE2EFirecrackerSnapshotRestore` and `TestE2ECloudHypervisorSnapshotRestore`:
+  take a snapshot of a running MicroVM and restore it twice, with the
+  `firecracker-6.1` and `cloudhypervisor-6.2` kernels of `TestE2EOverlayBoot`.
+  flintlockd is started with `--enable-exec-api` and `--snapshot-max-pause 10s`.
+  The source boots from an overlay root with the guest agent. Through the exec
+  API the test writes a marker file in the guest and starts a counter, which
+  appends the count, the wall clock and the uptime of the guest to a file once
+  a second. The test then:
+  - takes the snapshot and waits for it to be `READY`. The source has to run
+    on, and the longest gap in its counter has to be shorter than
+    `--snapshot-max-pause` plus the counter sampling allowance.
+  - checks the files of the snapshot in `/var/lib/flintlock/snapshots/<uid>`:
+    all regular files are `0600`, `descriptor.json` has the fields of the
+    descriptor and no metadata, `spec.json` has the spec and the metadata of
+    the source, and `root.base` is the base of the source.
+  - asks for a restore with a spec which has another vCPU count, and a restore
+    with a memory mode the provider does not support (`COPY` on Firecracker,
+    `FILE` on Cloud Hypervisor), both of which have to be refused.
+  - restores the snapshot twice. Each restored MicroVM has to be `CREATED`
+    with `GuestAgentReady`, have the metadata of the source with the restore
+    markers and the restore generations 1 and 2, the marker file, a counter
+    which goes on from the line of the source at the snapshot, and an uptime
+    which goes on from the one of the source at the snapshot.
+  - checks that the source and the restored MicroVMs share the base and
+    nothing else: each VMM process has its own `root.rw` open and none of the
+    others, its own TAP, API socket and vsock socket, and a file which one of
+    the guests writes is not in the others.
+  - deletes the snapshot while the restored MicroVMs run. It is gone from the
+    API and the restored MicroVMs run on. On Firecracker (`FILE` memory mode),
+    the snapshot directory keeps `memory` and `vmstate` until the last
+    restored MicroVM is deleted; on Cloud Hypervisor (`COPY` memory mode), the
+    whole snapshot directory is removed immediately.
+  - deletes the MicroVMs. Nothing with the uid of one of them or of the
+    snapshot is left in `/var/lib/flintlock` or `/run/flintlock`, and their
+    TAPs are gone.
+
+  The tests need what `TestE2EOverlayBoot` needs, and are skipped without the
+  `overlay.initrd.image` flag or when their provider is not one of the
+  providers. With the `artefacts.dir` flag the JSON files of the snapshot are
+  saved to `<test>/snapshots/<uid>`.
 - `TestE2EFirecrackerMetadataKernelIP`: starts flintlockd with
   `--firecracker-metadata-kernel-ip` and creates a Firecracker MicroVM. The
   guest must boot, which shows that it read its
@@ -347,7 +399,9 @@ gh run download <run id> --name e2e-microvm-state-1
 The tests do not save anything when they are stopped, by their timeout or by a
 panic. The state directories of their MicroVMs are still there then, and the
 workflow copies the files of them to the `left-behind` directory of the
-artefact. It has no such directory when all of the MicroVMs were deleted.
+artefact. It has no such directory when all of the MicroVMs were deleted. The
+JSON files of the snapshots which are left in `/var/lib/flintlock/snapshots`
+are copied to `left-behind-snapshots`.
 
 ### Configuration
 
@@ -448,11 +502,13 @@ registry in it. The tests mark their own lines so that they can be found:
 - `TEST STEP:` is the start of a step of a test.
 - `TEST INFO:` is a detail of the step, such as the image which is copied or
   the state of the MicroVM when it changes.
+- `TEST TIMING:` is a Markdown table row of MicroVM readiness and restore
+  timings, which `hosted_e2e.yml` publishes in the workflow step summary.
 
 To only see the progress of the tests:
 
 ```bash
-./test/e2e/test.sh 2>&1 | grep -E 'TEST (STEP|INFO):|^(=== RUN|--- |ok|FAIL)'
+./test/e2e/test.sh 2>&1 | grep -E 'TEST (STEP|INFO|TIMING):|^(=== RUN|--- |ok|FAIL)'
 ```
 
 [issue-669]: https://github.com/liquidmetal-dev/flintlock/issues/669

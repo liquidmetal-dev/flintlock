@@ -3,6 +3,7 @@ package cloudhypervisor
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"time"
 
 	"github.com/liquidmetal-dev/flintlock/pkg/cloudhypervisor"
@@ -59,6 +60,13 @@ type provider struct {
 	diskSvc         ports.DiskService
 	fs              afero.Fs
 	deleteVMTimeout time.Duration
+
+	// startVMM starts the cloud-hypervisor process of a command. It is nil
+	// except in tests, which run something other than cloud-hypervisor.
+	startVMM func(cmd *exec.Cmd, detached bool) error
+	// apiReadyTimeout is how long Restore waits for the API socket to answer.
+	// Zero means defaultAPIReadyTimeout.
+	apiReadyTimeout time.Duration
 }
 
 // Capabilities returns a list of the capabilities the provider supports.
@@ -68,6 +76,7 @@ func (p *provider) Capabilities() models.Capabilities {
 		models.MacvtapCapability,
 		models.VirtioFSCapability,
 		models.VSockCapability,
+		models.SnapshotCapability,
 	}
 
 	return append(caps, p.config.VolumeCapabilities...)
@@ -94,6 +103,38 @@ func (p *provider) Drives(vm *models.MicroVM) (models.Drives, error) {
 // Start will start a created microvm.
 func (p *provider) Start(_ context.Context, _ *models.MicroVM) error {
 	return cerrs.NewNotSupported("start")
+}
+
+// Pause will pause a running microvm.
+func (p *provider) Pause(ctx context.Context, vm *models.MicroVM) error {
+	log.GetLogger(ctx).WithFields(logrus.Fields{
+		"service": "cloudhypervisor_microvm",
+		"vmid":    vm.ID.String(),
+	}).Info("pausing microvm")
+
+	vmState := NewState(vm.ID, p.config.StateRoot, p.config.SocketDir, p.fs)
+
+	if err := cloudhypervisor.New(vmState.ResolveSockPath()).Pause(ctx); err != nil {
+		return fmt.Errorf("pausing cloud-hypervisor microvm: %w", err)
+	}
+
+	return nil
+}
+
+// Resume will resume a paused microvm.
+func (p *provider) Resume(ctx context.Context, vm *models.MicroVM) error {
+	log.GetLogger(ctx).WithFields(logrus.Fields{
+		"service": "cloudhypervisor_microvm",
+		"vmid":    vm.ID.String(),
+	}).Info("resuming microvm")
+
+	vmState := NewState(vm.ID, p.config.StateRoot, p.config.SocketDir, p.fs)
+
+	if err := cloudhypervisor.New(vmState.ResolveSockPath()).Resume(ctx); err != nil {
+		return fmt.Errorf("resuming cloud-hypervisor microvm: %w", err)
+	}
+
+	return nil
 }
 
 // State returns the state of a microvm.
@@ -163,10 +204,11 @@ func (p *provider) State(ctx context.Context, id string) (ports.MicroVMState, er
 		return ports.MicroVMStateRunning, nil
 	}
 
-	// NOTE: we can support paused/unpause in the future
 	switch vmInfo.State {
 	case cloudhypervisor.VMStateRunning, cloudhypervisor.VMStateCreated:
 		return ports.MicroVMStateRunning, nil
+	case cloudhypervisor.VMStatePaused:
+		return ports.MicroVMStatePaused, nil
 	default:
 		return ports.MicroVMStateUnknown, fmt.Errorf("cloud-hypervisor in an unsupported state: %s", vmInfo.State)
 	}

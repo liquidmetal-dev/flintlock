@@ -7,6 +7,7 @@ import (
 	mvmv1 "github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	mvmexecv1 "github.com/liquidmetal-dev/flintlock/api/services/microvmexec/v1alpha1"
 	mvmsshproxyv1 "github.com/liquidmetal-dev/flintlock/api/services/microvmsshproxy/v1alpha1"
+	snapv1 "github.com/liquidmetal-dev/flintlock/api/services/snapshot/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/core/models"
 )
 
@@ -25,10 +26,29 @@ type MicroVMService interface {
 	Delete(ctx context.Context, id string) error
 	// Start will start a created microvm.
 	Start(ctx context.Context, vm *models.MicroVM) error
+	// Pause will pause a running microvm.
+	Pause(ctx context.Context, vm *models.MicroVM) error
+	// Resume will resume a paused microvm.
+	Resume(ctx context.Context, vm *models.MicroVM) error
+	// Snapshot writes the state and the memory of a microvm under dest. The
+	// layout under dest depends on the provider: Firecracker writes the files
+	// vmstate and memory, Cloud Hypervisor writes the directory vmstate. The
+	// caller has paused the microvm.
+	Snapshot(ctx context.Context, vm *models.MicroVM, dest string) error
+	// Restore starts the VMM of a microvm from the snapshot in src and leaves
+	// it running. The caller has created the network interfaces and the
+	// volumes of the microvm.
+	Restore(ctx context.Context, vm *models.MicroVM, src string, in RestoreInput) error
 	// State returns the state of a microvm.
 	State(ctx context.Context, id string) (MicroVMState, error)
 	// Metrics returns with the metrics of a microvm.
 	Metrics(ctx context.Context, id models.VMID) (MachineMetrics, error)
+}
+
+// RestoreInput holds the options of a restore from a snapshot.
+type RestoreInput struct {
+	// MemoryMode selects how the guest memory is restored.
+	MemoryMode models.MemoryMode
 }
 
 // This state represents the state of the Firecracker MVM process itself
@@ -45,6 +65,7 @@ const (
 	MicroVMStatePending    MicroVMState = "pending"
 	MicroVMStateConfigured MicroVMState = "configured"
 	MicroVMStateRunning    MicroVMState = "running"
+	MicroVMStatePaused     MicroVMState = "paused"
 )
 
 // MicroVMGRPCService is a port for a microvm grpc service.
@@ -60,6 +81,11 @@ type MicroVMExecGRPCService interface {
 // MicroVMSSHProxyGRPCService is a port for the microvm ssh-proxy-over-guest-agent grpc service.
 type MicroVMSSHProxyGRPCService interface {
 	mvmsshproxyv1.MicroVMSSHProxyServer
+}
+
+// SnapshotGRPCService is a port for the snapshot grpc service.
+type SnapshotGRPCService interface {
+	snapv1.SnapshotServiceServer
 }
 
 // IDService is a port for a service for working with identifiers.
@@ -98,6 +124,10 @@ type ImageService interface {
 	Exists(ctx context.Context, input *ImageSpec) (bool, error)
 	// IsMounted checks if the image is pulled and mounted.
 	IsMounted(ctx context.Context, input *ImageMountSpec) (bool, error)
+	// Digest returns the digest, as sha256:<hex>, of the image that the name
+	// resolves to on the host. It does not pull: an image that is not on the
+	// host is an error.
+	Digest(ctx context.Context, input *ImageSpec) (string, error)
 }
 
 type ImageSpec struct {
@@ -230,9 +260,27 @@ type VolumeService interface {
 	Create(ctx context.Context, input VolumeCreateInput) (*VolumeMounts, error)
 	// Release removes the writable disk and the base link of a microvm. It is
 	// idempotent: files that are already gone are a success. It also removes
-	// bases that no microvm links to and whose last use is older than the
-	// retention period.
+	// bases that no microvm or snapshot links to and whose last use is older
+	// than the retention period.
 	Release(ctx context.Context, ref VolumeRef) error
+	// Capture copies the writable disk of a microvm to root.rw in destDir
+	// and links root.base in destDir to the base of the microvm. The VMM
+	// must be paused, so that the copy is of one point in time. It is
+	// idempotent: a root.rw that exists in destDir is kept.
+	Capture(ctx context.Context, ref VolumeRef, destDir string) (*models.CapturedVolume, error)
+	// Restore gives a microvm a writable disk copied from a captured one
+	// and links it to the base the capture names. It is idempotent like
+	// Create. A base that is not on the host is an error.
+	Restore(ctx context.Context, input VolumeRestoreInput) (*VolumeMounts, error)
+}
+
+// VolumeRestoreInput is the input of VolumeService.Restore.
+type VolumeRestoreInput struct {
+	VolumeRef
+	// SnapshotDir is the directory that Capture wrote the volume to.
+	SnapshotDir string
+	// Owner is the owner of the restored microvm's volume.
+	Owner string
 }
 
 // VolumeRef names one volume of one microvm.
@@ -263,4 +311,18 @@ type VolumeMounts struct {
 	RWMount models.Mount
 	// BaseDigest is the sha256 of the base file in hex.
 	BaseDigest string
+}
+
+// HostInfoService is the port definition for the service that collects the
+// facts of the host that decide if it can restore a snapshot.
+type HostInfoService interface {
+	// Facts returns the host facts for the named microvm provider.
+	Facts(ctx context.Context, provider string) (*models.HostFacts, error)
+}
+
+// GuestAgentService is the port definition for the guest-agent of a microvm.
+type GuestAgentService interface {
+	// Ping sends one ping to the guest-agent behind the vsock socket at
+	// vsockPath. It returns nil only when the guest-agent answers with exit code 0.
+	Ping(ctx context.Context, vsockPath string) error
 }

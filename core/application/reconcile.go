@@ -17,10 +17,25 @@ import (
 	"github.com/liquidmetal-dev/flintlock/pkg/planner"
 )
 
-const backoffBaseInSeconds = 20
+const (
+	backoffBaseInSeconds = 20
+	lockedRequeueDelay   = 5 * time.Second
+)
 
+// ReconcileMicroVM reconciles the microvm while it holds its lock. When other work,
+// such as a snapshot capture, holds the lock, it returns at once and the microvm is
+// reconciled again after lockedRequeueDelay.
 func (a *app) ReconcileMicroVM(ctx context.Context, vmid models.VMID) error {
 	logger := log.GetLogger(ctx).WithField("action", "reconcile")
+
+	if !a.vmLocks.TryLock(vmid.UID()) {
+		logger.Infof("microvm %s is locked, reconciling it again in %s", vmid.String(), a.lockedRequeueDelay)
+		a.publishUpdatedAfter(logger, vmid, a.lockedRequeueDelay)
+
+		return nil
+	}
+
+	defer a.vmLocks.Unlock(vmid.UID())
 
 	logger.Debugf("Getting spec for %s", vmid.String())
 
@@ -52,9 +67,11 @@ func (a *app) plan(spec *models.MicroVM, logger *logrus.Entry) planner.Plan {
 	}
 
 	input := &plans.CreateOrUpdatePlanInput{
-		StateDirectory:  a.cfg.RootStateDir,
-		SocketDirectory: a.cfg.SocketDir,
-		VM:              spec,
+		StateDirectory:         a.cfg.RootStateDir,
+		SocketDirectory:        a.cfg.SocketDir,
+		VM:                     spec,
+		VMMStartTimeout:        a.cfg.VMMStartTimeout,
+		GuestAgentReadyTimeout: a.cfg.GuestAgentReadyTimeout,
 	}
 
 	return plans.MicroVMCreateOrUpdatePlan(input)
@@ -76,29 +93,41 @@ func (a *app) reschedule(ctx context.Context, logger *logrus.Entry, spec *models
 		return fmt.Errorf("saving spec failed: %w", err)
 	}
 
-	go func(uid string, sleepTime time.Duration) {
-		time.Sleep(sleepTime)
+	a.publishUpdatedAfter(logger, spec.ID, waitTime)
+
+	return nil
+}
+
+// publishUpdatedAfter publishes an update event of the microvm after the delay,
+// so that the controller reconciles it again.
+func (a *app) publishUpdatedAfter(logger *logrus.Entry, vmid models.VMID, delay time.Duration) {
+	go func() {
+		time.Sleep(delay)
 
 		err := a.ports.EventService.Publish(
 			context.Background(),
 			defaults.TopicMicroVMEvents,
 			&events.MicroVMSpecUpdated{
-				UID:       uid,
-				Namespace: spec.ID.Namespace(),
-				ID:        spec.ID.Name(),
+				UID:       vmid.UID(),
+				Namespace: vmid.Namespace(),
+				ID:        vmid.Name(),
 			},
 		)
 		if err != nil {
-			logger.Errorf("failed to publish an update event for %s", uid)
+			logger.Errorf("failed to publish an update event for %s", vmid.UID())
 		}
-	}(spec.ID.UID(), waitTime)
-
-	return nil
+	}()
 }
 
 func (a *app) reconcile(ctx context.Context, spec *models.MicroVM, logger *logrus.Entry) error {
 	localLogger := logger.WithField("vmid", spec.ID.String())
 	localLogger.Info("Starting reconciliation")
+
+	if restoreFailed(spec) {
+		localLogger.Info("The restore of the microvm failed, it is not retried")
+
+		return nil
+	}
 
 	plan := a.plan(spec, localLogger)
 
@@ -127,6 +156,10 @@ func (a *app) reconcile(ctx context.Context, spec *models.MicroVM, logger *logru
 
 	stepCount, err := actuator.Execute(execCtx, plan, executionID)
 	if err != nil {
+		if restorePending(spec) {
+			return a.failRestore(execCtx, spec, plan, executionID, err, localLogger)
+		}
+
 		if scheduleErr := a.reschedule(ctx, localLogger, spec); scheduleErr != nil {
 			return fmt.Errorf("rescheduling failed: %w", scheduleErr)
 		}
@@ -145,7 +178,17 @@ func (a *app) reconcile(ctx context.Context, spec *models.MicroVM, logger *logru
 	spec.Status.Retry = 0
 	spec.Status.NotBefore = 0
 
-	return a.saveState(ctx, spec, plan, models.CreatedState)
+	return a.saveState(ctx, spec, plan, reconciledState(spec))
+}
+
+// reconciledState is the state of a microvm after a create or update plan ran
+// all its steps. The plan pauses the VMM of a microvm whose client wants it paused.
+func reconciledState(spec *models.MicroVM) models.MicroVMState {
+	if spec.Spec.WantsPaused() {
+		return models.PausedState
+	}
+
+	return models.CreatedState
 }
 
 func (a *app) saveState(ctx context.Context, spec *models.MicroVM, plan planner.Plan, state models.MicroVMState) error {
@@ -156,4 +199,40 @@ func (a *app) saveState(ctx context.Context, spec *models.MicroVM, plan planner.
 	}
 
 	return nil
+}
+
+// restorePending reports whether the microvm is still to be restored from its snapshot.
+func restorePending(spec *models.MicroVM) bool {
+	return spec.Spec.DeletedAt == 0 && spec.Spec.SnapshotSource.RestorePending()
+}
+
+// restoreFailed reports whether the restore of the microvm failed. A failed
+// restore is not retried: the microvm stays failed until it is deleted.
+func restoreFailed(spec *models.MicroVM) bool {
+	return restorePending(spec) && spec.Status.State == models.FailedState
+}
+
+// failRestore removes what a failed restore made and reports the microvm failed.
+// A clean-up that fails is logged, and the delete of the microvm removes the rest.
+func (a *app) failRestore(
+	ctx context.Context,
+	spec *models.MicroVM,
+	plan planner.Plan,
+	executionID string,
+	restoreErr error,
+	logger *logrus.Entry,
+) error {
+	logger.WithError(restoreErr).Error("Restore failed, removing what it made")
+
+	cleanup := plans.MicroVMRestoreCleanupPlan(&plans.DeletePlanInput{
+		StateDirectory:  a.cfg.RootStateDir,
+		SocketDirectory: a.cfg.SocketDir,
+		VM:              spec,
+	})
+
+	if _, err := planner.NewActuator().Execute(ctx, cleanup, executionID); err != nil {
+		logger.WithError(err).Error("Cleaning up the failed restore")
+	}
+
+	return a.saveState(ctx, spec, plan, models.FailedState)
 }

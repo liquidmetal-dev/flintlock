@@ -3,7 +3,6 @@ package microvm
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/sirupsen/logrus"
 
@@ -14,22 +13,18 @@ import (
 	"github.com/liquidmetal-dev/flintlock/pkg/planner"
 )
 
-func NewStartStep(
-	vm *models.MicroVM,
-	vmSvc ports.MicroVMService,
-	bootWaitTimeSeconds int,
-) planner.Procedure {
+func NewStartStep(vm *models.MicroVM, vmSvc ports.MicroVMService, wait WaitConfig) planner.Procedure {
 	return &startStep{
-		vm:                  vm,
-		vmSvc:               vmSvc,
-		bootWaitTimeSeconds: bootWaitTimeSeconds,
+		vm:    vm,
+		vmSvc: vmSvc,
+		wait:  wait,
 	}
 }
 
 type startStep struct {
-	vm                  *models.MicroVM
-	vmSvc               ports.MicroVMService
-	bootWaitTimeSeconds int
+	vm    *models.MicroVM
+	vmSvc ports.MicroVMService
+	wait  WaitConfig
 }
 
 // Name is the name of the procedure/operation.
@@ -49,7 +44,7 @@ func (s *startStep) ShouldDo(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("checking if microvm is running: %w", err)
 	}
 
-	return state != ports.MicroVMStateRunning, nil
+	return !isStarted(state), nil
 }
 
 // Do will perform the operation/procedure.
@@ -64,6 +59,8 @@ func (s *startStep) Do(ctx context.Context) ([]planner.Procedure, error) {
 	})
 	logger.Debug("starting microvm")
 
+	resetConditions(s.vm, s.wait)
+
 	if err := s.vmSvc.Start(ctx, s.vm); err != nil {
 		return nil, fmt.Errorf("starting microvm: %w", err)
 	}
@@ -72,22 +69,21 @@ func (s *startStep) Do(ctx context.Context) ([]planner.Procedure, error) {
 }
 
 func (s *startStep) Verify(ctx context.Context) error {
+	if s.vm == nil {
+		return errors.ErrSpecRequired
+	}
+
 	logger := log.GetLogger(ctx).WithFields(logrus.Fields{
 		"step": s.Name(),
 		"vmid": s.vm.ID,
 	})
 	logger.Debug("waiting for the microvm to start")
-	time.Sleep(time.Duration(s.bootWaitTimeSeconds) * time.Second)
-	logger.Debug("verify microvm is started")
 
-	state, err := s.vmSvc.State(ctx, s.vm.ID.String())
-	if err != nil {
-		return fmt.Errorf("checking if microvm is running: %w", err)
-	}
+	return verifyRunning(ctx, s.vm, s.vmSvc, s.wait)
+}
 
-	if state != ports.MicroVMStateRunning {
-		return errors.ErrUnableToBoot
-	}
-
-	return nil
+// isStarted reports whether a microvm has booted. A paused microvm has booted,
+// so it needs no start.
+func isStarted(state ports.MicroVMState) bool {
+	return state == ports.MicroVMStateRunning || state == ports.MicroVMStatePaused
 }

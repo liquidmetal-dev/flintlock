@@ -13,6 +13,8 @@ var (
 	errClientCAWithoutValidate = errors.New(
 		"client CA file is set but client certificate validation is not enabled; set client validation to run mTLS",
 	)
+	errSnapshotMaxPause      = errors.New("snapshot-max-pause must be more than zero")
+	errSnapshotMaxConcurrent = errors.New("snapshot-max-concurrent must be at least 1")
 )
 
 type certMissingError struct {

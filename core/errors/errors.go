@@ -146,3 +146,89 @@ func IsNotSupported(err error) bool {
 
 	return errors.As(err, e)
 }
+
+// NewSnapshotNotFound returns the error for a snapshot that does not exist or is deleted.
+func NewSnapshotNotFound(ref string) error {
+	return snapshotNotFoundError{ref: ref}
+}
+
+type snapshotNotFoundError struct {
+	ref string
+}
+
+// Error returns the error message.
+func (e snapshotNotFoundError) Error() string {
+	return fmt.Sprintf("snapshot %s not found", e.ref)
+}
+
+// IsSnapshotNotFound tests an error to see if its a snapshot not found error.
+func IsSnapshotNotFound(err error) bool {
+	e := &snapshotNotFoundError{}
+
+	return errors.As(err, e)
+}
+
+// NewSnapshotAlreadyExists returns the error for a snapshot whose name or uid is taken.
+func NewSnapshotAlreadyExists(ref string) error {
+	return snapshotAlreadyExistsError{ref: ref}
+}
+
+type snapshotAlreadyExistsError struct {
+	ref string
+}
+
+// Error returns the error message.
+func (e snapshotAlreadyExistsError) Error() string {
+	return fmt.Sprintf("snapshot %s already exists", e.ref)
+}
+
+// IsSnapshotAlreadyExists tests an error to see if its a snapshot already exists error.
+func IsSnapshotAlreadyExists(err error) bool {
+	e := &snapshotAlreadyExistsError{}
+
+	return errors.As(err, e)
+}
+
+// NewFailedPrecondition returns the error for a request that the current state of the
+// system refuses. The reason names what is not as the request needs it.
+func NewFailedPrecondition(reason string) error {
+	return failedPreconditionError{reason: reason}
+}
+
+type failedPreconditionError struct {
+	reason string
+}
+
+// Error returns the error message.
+func (e failedPreconditionError) Error() string {
+	return e.reason
+}
+
+// IsFailedPrecondition tests an error to see if its a failed precondition error.
+func IsFailedPrecondition(err error) bool {
+	e := &failedPreconditionError{}
+
+	return errors.As(err, e)
+}
+
+// NewInvalidArgument returns the error for a request with a value that is not valid,
+// whatever the state of the system. The reason names the value.
+func NewInvalidArgument(reason string) error {
+	return invalidArgumentError{reason: reason}
+}
+
+type invalidArgumentError struct {
+	reason string
+}
+
+// Error returns the error message.
+func (e invalidArgumentError) Error() string {
+	return e.reason
+}
+
+// IsInvalidArgument tests an error to see if its an invalid argument error.
+func IsInvalidArgument(err error) bool {
+	e := &invalidArgumentError{}
+
+	return errors.As(err, e)
+}

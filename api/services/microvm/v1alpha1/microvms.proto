@@ -9,6 +9,7 @@ import "google/protobuf/field_mask.proto";
 import "google/api/annotations.proto";
 import "protoc-gen-openapiv2/options/annotations.proto";
 import "types/microvm.proto";
+import "types/snapshot.proto";
 
 option go_package = "github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1";
 
@@ -28,11 +29,31 @@ service MicroVM {
     option (google.api.http) = {
       post: "/v1alpha1/microvm"
       body: "microvm"
+      additional_bindings {
+        post: "/v1alpha1/microvm/restore"
+        body: "snapshot_source"
+      }
     };
   }
   rpc DeleteMicroVM(DeleteMicroVMRequest) returns (google.protobuf.Empty) {
     option (google.api.http) = {
       delete: "/v1alpha1/microvm/{uid}"
+    };
+  }
+  // PauseMicroVM pauses the vCPUs of a running microvm. The microvm keeps its memory
+  // and its devices. It stays paused until ResumeMicroVM, also when flintlockd restarts.
+  // Pausing a paused microvm succeeds. A microvm in another state fails with
+  // FAILED_PRECONDITION.
+  rpc PauseMicroVM(PauseMicroVMRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {
+      post: "/v1alpha1/microvm/{uid}/pause"
+    };
+  }
+  // ResumeMicroVM resumes a paused microvm. Resuming a running microvm succeeds. A
+  // microvm in another state fails with FAILED_PRECONDITION.
+  rpc ResumeMicroVM(ResumeMicroVMRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {
+      post: "/v1alpha1/microvm/{uid}/resume"
     };
   }
   rpc GetMicroVM(GetMicroVMRequest) returns (GetMicroVMResponse) {
@@ -54,8 +75,13 @@ service MicroVM {
 }
 
 message CreateMicroVMRequest {
+  // Microvm is the specification of the microvm to create. Exactly one of microvm and
+  // snapshot_source must be set.
   flintlock.types.MicroVMSpec microvm = 1;
   map<string, google.protobuf.Any> metadata = 2;
+  // SnapshotSource restores the microvm from a snapshot. Exactly one of microvm and
+  // snapshot_source must be set.
+  flintlock.types.SnapshotSource snapshot_source = 3;
 }
 
 message CreateMicroVMResponse {
@@ -63,6 +89,14 @@ message CreateMicroVMResponse {
 }
 
 message DeleteMicroVMRequest {
+  string uid = 1;
+}
+
+message PauseMicroVMRequest {
+  string uid = 1;
+}
+
+message ResumeMicroVMRequest {
   string uid = 1;
 }
 
