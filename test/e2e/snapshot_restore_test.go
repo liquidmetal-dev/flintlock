@@ -46,7 +46,11 @@ const (
 
 	snapshotReadyTimeout = "120s"
 	guestAgentTimeout    = "180s"
-	snapshotPolling      = "2s"
+	// guestAgentPolling and snapshotReadyPolling are short so that restore
+	// readiness and snapshot capture timings are not rounded up to multi-second
+	// polling boundaries.
+	guestAgentPolling    = "50ms"
+	snapshotReadyPolling = "100ms"
 	snapshotDeleteWait   = 120 * time.Second
 
 	// The files which the test writes in the guest. They are on the root
@@ -84,10 +88,21 @@ type snapshotRestoreCase struct {
 
 // snapshotVM is a microvm of the snapshot and restore test.
 type snapshotVM struct {
-	name     string
-	uid      string
-	stateDir string
-	pid      int
+	name        string
+	uid         string
+	stateDir    string
+	pid         int
+	requestedAt time.Time
+}
+
+// vmTiming records the end-to-end readiness timings of one operation in the
+// snapshot and restore test, measured from the API request.
+type vmTiming struct {
+	label     string
+	vmmStart  time.Duration
+	ready     time.Duration
+	firstExec time.Duration
+	note      string
 }
 
 func (v snapshotVM) String() string {
@@ -180,6 +195,7 @@ func testSnapshotRestore(t *testing.T, tc snapshotRestoreCase) {
 		exec:      r.ExecClient(),
 		labels:    map[string]string{"flintlock-e2e": "snapshot-restore"},
 	}
+	defer run.logTimingSummary()
 
 	// The cleanups are set up before anything is checked, so that the
 	// microvms and the snapshot are also deleted when the first check fails.
@@ -256,10 +272,40 @@ type snapshotRun struct {
 	// statuses are the statuses of the source and of the restored microvms,
 	// in the order of all.
 	statuses []*types.MicroVMStatus
+	// timings collects cold-boot, capture and restore readiness durations for
+	// the end-of-test summary table.
+	timings []vmTiming
 }
 
 func (s *snapshotRun) all() []snapshotVM {
 	return append([]snapshotVM{s.source}, s.restored...)
+}
+
+func (s *snapshotRun) logTimingSummary() {
+	if len(s.timings) == 0 {
+		return
+	}
+
+	log.Printf("TEST INFO: readiness timing summary for %s:", s.provider.Name)
+
+	for _, entry := range s.timings {
+		log.Printf("TEST TIMING: | %s | %s | %s | %s | %s | %s |",
+			s.provider.Name,
+			entry.label,
+			formatTiming(entry.vmmStart),
+			formatTiming(entry.ready),
+			formatTiming(entry.firstExec),
+			entry.note,
+		)
+	}
+}
+
+func formatTiming(d time.Duration) string {
+	if d <= 0 {
+		return "-"
+	}
+
+	return d.Round(time.Millisecond).String()
 }
 
 func (s *snapshotRun) createSource() {
@@ -272,12 +318,14 @@ func (s *snapshotRun) createSource() {
 	spec.AllowGuestAgent = true
 	spec.MemoryInMb = snapshotMemoryMB
 
+	requestedAt := time.Now()
 	created := u.CreateMVMWithSpec(s.microvms, spec)
 
 	s.source = snapshotVM{
-		name:     created.Microvm.Spec.Id,
-		uid:      *created.Microvm.Spec.Uid,
-		stateDir: stateDirOf(s.ns, created.Microvm.Spec.Id, *created.Microvm.Spec.Uid),
+		name:        created.Microvm.Spec.Id,
+		uid:         *created.Microvm.Spec.Uid,
+		stateDir:    stateDirOf(s.ns, created.Microvm.Spec.Id, *created.Microvm.Spec.Uid),
+		requestedAt: requestedAt,
 	}
 }
 
@@ -285,15 +333,39 @@ func (s *snapshotRun) createSource() {
 // guest and starts the counter.
 func (s *snapshotRun) prepareSource() {
 	s.source.pid = waitForVMM(s.microvms, s.provider, s.source.stateDir, s.source.name, s.ns, s.source.uid)
-	waitForBoot(s.provider, s.source.stateDir, s.source.name, s.ns, s.source.pid, bootTimeout)
-	verifyOverlayContract(s.source.stateDir, s.provider)
+	vmmStart := time.Since(s.source.requestedAt)
 
-	s.statuses = append(s.statuses, waitForGuestAgent(s.microvms, s.ns, s.source))
+	status := waitForGuestAgent(s.microvms, s.ns, s.source)
+	ready := time.Since(s.source.requestedAt)
+
+	s.statuses = append(s.statuses, status)
+
+	waitForBoot(s.provider, s.source.stateDir, s.source.name, s.ns, s.source.pid, bootTimeout)
+	booted := time.Since(s.source.requestedAt)
+	verifyOverlayContract(s.source.stateDir, s.provider)
 
 	log.Println("TEST STEP: writing the marker file and starting the counter in the source")
 
 	s.marker = "flintlock-e2e source " + s.source.uid
 	guestRun(s.exec, s.source, fmt.Sprintf("mkdir -p %s && echo '%s' > %s && sync", guestDir, s.marker, guestMarker))
+	firstExec := time.Since(s.source.requestedAt)
+
+	log.Printf("TEST INFO: %s (cold boot) became ready in %s (vmm=%s, boot=%s, first_exec=%s)",
+		s.source,
+		ready.Round(time.Millisecond),
+		vmmStart.Round(time.Millisecond),
+		booted.Round(time.Millisecond),
+		firstExec.Round(time.Millisecond),
+	)
+
+	s.timings = append(s.timings, vmTiming{
+		label:     "source (cold boot)",
+		vmmStart:  vmmStart,
+		ready:     ready,
+		firstExec: firstExec,
+		note:      fmt.Sprintf("boot=%s", booted.Round(time.Millisecond)),
+	})
+
 	guestRun(s.exec, s.source, u.CounterScript(guestCounterUnit, guestCounter))
 
 	waitForCounter(s.exec, s.source, counterLinesBefore)
@@ -349,6 +421,12 @@ func (s *snapshotRun) verifySnapshot() {
 			"--snapshot-max-pause (%s) plus %s for counter sampling and scheduling",
 		gap, lines[gapAt].Text, lines[gapAt+1].Text, snapshotMaxPause, u.CounterInterval+counterScheduleSlack)
 
+	s.timings = append(s.timings, vmTiming{
+		label: "snapshot capture",
+		ready: readyAt.Sub(s.requested),
+		note:  fmt.Sprintf("pause_gap=%s", gap.Round(time.Millisecond)),
+	})
+
 	log.Printf("TEST STEP: checking the files of the snapshot in %s", s.snapshotDir)
 	verifySnapshotFiles(
 		s.snapshotDir, s.tc.snapshotFiles, s.source, s.sourceSpec, s.provider, s.requested, readyAt, s.labels,
@@ -362,13 +440,15 @@ func (s *snapshotRun) restore(generation int) snapshotVM {
 
 	source := &types.SnapshotSource{Snapshot: u.SnapshotRefOf(s.snapshotUID), Name: name}
 
+	requestedAt := time.Now()
 	res, err := u.RestoreMVM(s.microvms, source, nil)
 	Expect(err).NotTo(HaveOccurred(), "restoring the snapshot %s as %s", s.snapshotUID, name)
 
 	return snapshotVM{
-		name:     res.Microvm.Spec.Id,
-		uid:      *res.Microvm.Spec.Uid,
-		stateDir: stateDirOf(s.ns, res.Microvm.Spec.Id, *res.Microvm.Spec.Uid),
+		name:        res.Microvm.Spec.Id,
+		uid:         *res.Microvm.Spec.Uid,
+		stateDir:    stateDirOf(s.ns, res.Microvm.Spec.Id, *res.Microvm.Spec.Uid),
+		requestedAt: requestedAt,
 	}
 }
 
@@ -379,15 +459,37 @@ func (s *snapshotRun) verifyRestored(vm snapshotVM, generation int) {
 	Expect(vm.uid).NotTo(Equal(s.source.uid))
 
 	vm.pid = waitForVMM(s.microvms, s.provider, vm.stateDir, vm.name, s.ns, vm.uid)
+	vmmStart := time.Since(vm.requestedAt)
 
 	s.restored = append(s.restored, vm)
-	s.statuses = append(s.statuses, waitForGuestAgent(s.microvms, s.ns, vm))
+
+	status := waitForGuestAgent(s.microvms, s.ns, vm)
+	ready := time.Since(vm.requestedAt)
+
+	s.statuses = append(s.statuses, status)
 
 	verifyRestoreMarkers(s.microvms, vm, s.sourceSpec.GetMetadata(), s.snapshotUID, generation)
 
 	log.Printf("TEST STEP: checking the guest of %s", vm)
 
 	marker := guestRun(s.exec, vm, "cat "+guestMarker)
+	firstExec := time.Since(vm.requestedAt)
+
+	log.Printf("TEST INFO: %s became ready in %s (vmm=%s, first_exec=%s)",
+		vm,
+		ready.Round(time.Millisecond),
+		vmmStart.Round(time.Millisecond),
+		firstExec.Round(time.Millisecond),
+	)
+
+	s.timings = append(s.timings, vmTiming{
+		label:     fmt.Sprintf("restore %d", generation),
+		vmmStart:  vmmStart,
+		ready:     ready,
+		firstExec: firstExec,
+		note:      fmt.Sprintf("generation=%d", generation),
+	})
+
 	if marker != s.marker+"\n" {
 		logGuestFile(s.exec, vm, guestMarker)
 	}
@@ -508,7 +610,7 @@ func waitForGuestAgent(client v1alpha1.MicroVMClient, ns string, vm snapshotVM) 
 		ready := u.Condition(current, "GuestAgentReady")
 		g.Expect(ready).NotTo(BeNil(), "conditions: %s", conditions(current))
 		g.Expect(ready.GetStatus()).To(Equal(types.MicroVMCondition_TRUE), "conditions: %s", conditions(current))
-	}, guestAgentTimeout, snapshotPolling).Should(Succeed(), "MicroVM %s/%s", ns, vm)
+	}, guestAgentTimeout, guestAgentPolling).Should(Succeed(), "MicroVM %s/%s", ns, vm)
 
 	log.Printf("TEST INFO: the guest agent of MicroVM %s/%s is ready, it took %s, conditions: %s",
 		ns, vm, time.Since(start).Round(time.Millisecond), conditions(current))
@@ -611,7 +713,7 @@ func waitForSnapshotReady(client snapv1.SnapshotServiceClient, uid string) *type
 		g.Expect(phase).To(Equal(types.SnapshotStatus_READY))
 
 		return nil
-	}, snapshotReadyTimeout, snapshotPolling).Should(Succeed())
+	}, snapshotReadyTimeout, snapshotReadyPolling).Should(Succeed())
 
 	return current
 }
