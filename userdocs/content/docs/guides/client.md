@@ -144,6 +144,7 @@ The `api` module has clients for the other services too:
 | Package | Client | Needs |
 | ------- | ------ | ----- |
 | `api/services/microvm/v1alpha1` | `NewMicroVMClient` | |
+| `api/services/snapshot/v1alpha1` | `NewSnapshotServiceClient` | Overlay root volumes (`volume-overlay` capability) |
 | `api/services/microvmexec/v1alpha1` | `NewMicroVMExecClient` | `--enable-exec-api` on the server |
 | `api/services/microvmsshproxy/v1alpha1` | `NewMicroVMSSHProxyClient` | `--enable-ssh-proxy-api` on the server |
 

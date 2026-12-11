@@ -34,9 +34,9 @@ _Avoid_: MMDS interface
 ## MicroVM status
 
 **State**:
-The lifecycle phase of a microVM's plan: `PENDING`, `CREATED`, `FAILED` or
-`DELETING`. `CREATED` means the create plan ran; it says nothing about the
-guest.
+The lifecycle phase of a microVM's plan: `PENDING`, `CREATED`, `PAUSED`,
+`FAILED` or `DELETING`. `CREATED` means the create plan ran; it says nothing
+about the guest.
 _Avoid_: phase, ready state
 
 **Condition**:
