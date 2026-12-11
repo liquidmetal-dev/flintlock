@@ -502,11 +502,13 @@ registry in it. The tests mark their own lines so that they can be found:
 - `TEST STEP:` is the start of a step of a test.
 - `TEST INFO:` is a detail of the step, such as the image which is copied or
   the state of the MicroVM when it changes.
+- `TEST TIMING:` is a Markdown table row of MicroVM readiness and restore
+  timings, which `hosted_e2e.yml` publishes in the workflow step summary.
 
 To only see the progress of the tests:
 
 ```bash
-./test/e2e/test.sh 2>&1 | grep -E 'TEST (STEP|INFO):|^(=== RUN|--- |ok|FAIL)'
+./test/e2e/test.sh 2>&1 | grep -E 'TEST (STEP|INFO|TIMING):|^(=== RUN|--- |ok|FAIL)'
 ```
 
 [issue-669]: https://github.com/liquidmetal-dev/flintlock/issues/669

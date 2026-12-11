@@ -247,17 +247,42 @@ jobs:
       - name: Run e2e tests
         env:
           ARTEFACTS_DIR: ${{ runner.temp }}/e2e-artefacts
+          E2E_LOG: ${{ runner.temp }}/e2e.log
           OVERLAY_INITRD_IMAGE: 127.0.0.1:5000/flintlock-overlay-init:e2e
         run: |
           # flintlockd removes the state directory of a MicroVM when the MicroVM
           # is deleted, so the tests save the files of it before they delete one.
           # The overlay boot and the snapshot restore tests are skipped without
           # the initrd image.
+          set -o pipefail
           sudo env \
             "PATH=$PATH" \
             "GOCACHE=/tmp/go-cache" \
             "GOMODCACHE=/tmp/go-mod" \
-            make test-e2e E2E_ARGS="-artefacts.dir=${ARTEFACTS_DIR} -overlay.initrd.image=${OVERLAY_INITRD_IMAGE}"
+            make test-e2e E2E_ARGS="-artefacts.dir=${ARTEFACTS_DIR} -overlay.initrd.image=${OVERLAY_INITRD_IMAGE}" \
+            2>&1 | tee "${E2E_LOG}"
+
+      - name: Publish e2e timing summary
+        if: always()
+        env:
+          E2E_LOG: ${{ runner.temp }}/e2e.log
+        run: |
+          if [[ ! -f "${E2E_LOG}" ]]; then
+            exit 0
+          fi
+
+          timings="$(grep -F 'TEST TIMING: |' "${E2E_LOG}" | sed 's/.*TEST TIMING: //' || true)"
+          if [[ -z "${timings}" ]]; then
+            exit 0
+          fi
+
+          {
+            echo "## MicroVM Readiness & Restore Timings"
+            echo ""
+            echo "| Provider | Operation | VMM Running | Ready | First Exec | Notes |"
+            echo "| --- | --- | ---: | ---: | ---: | --- |"
+            printf '%s\n' "${timings}"
+          } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Save the state of the MicroVMs which were left behind
         if: always()
