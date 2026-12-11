@@ -223,15 +223,15 @@ func TestApp_ReconcileMicroVM_Restore(t *testing.T) {
 		ID: "clone1", Namespace: "ns1", UID: testUID, SnapshotUID: testSnapshotUID, Generation: 4,
 	}).Return(nil)
 
-	// Once restored, the plan mounts the kernel and the initrd that a later cold boot needs.
-	mocks.images.EXPECT().PullAndMount(gomock.Any(), gomock.Any()).
-		Return([]models.Mount{{Type: models.MountTypeHostPath, Source: "/mnt"}}, nil).Times(2)
-
+	// A restored microvm boots from the snapshot memory and does not pull or mount
+	// kernel/initrd images while its VMM is running.
 	saved := mocks.expectSave()
 
 	Expect(app.ReconcileMicroVM(context.Background(), vm.ID)).To(Succeed())
 	Expect(saved.Status.State).To(Equal(models.MicroVMState(models.CreatedState)))
 	Expect(saved.Spec.SnapshotSource.Restored).To(BeTrue())
+	Expect(saved.Status.KernelMount).To(BeNil())
+	Expect(saved.Status.InitrdMount).To(BeNil())
 }
 
 func TestApp_ReconcileMicroVM_RestoreFailureCleansUp(t *testing.T) {

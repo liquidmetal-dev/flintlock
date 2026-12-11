@@ -229,6 +229,32 @@ func TestMicroVMCreateOrUpdatePlan_restoredMicroVMColdBoots(t *testing.T) {
 	))
 }
 
+func TestMicroVMCreateOrUpdatePlan_restoredMicroVMSkipsBootImagesWhileStarted(t *testing.T) {
+	for _, state := range []ports.MicroVMState{ports.MicroVMStateRunning, ports.MicroVMStatePaused} {
+		t.Run(string(state), func(t *testing.T) {
+			RegisterTestingT(t)
+
+			vm := restoreTestSpec(models.MemoryModeFile)
+			vm.Spec.SnapshotSource.Restored = true
+			vm.Status.State = models.CreatedState
+
+			plan, ctx, mList := newRestorePlan(t, vm)
+
+			vmmState := state
+			expectVMMState(mList, &vmmState)
+			mList.NetworkService.EXPECT().IfaceExists(gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
+
+			steps, err := plan.Create(ctx)
+			Expect(err).NotTo(HaveOccurred())
+
+			names := stepNames(steps)
+			Expect(names).NotTo(ContainElements(
+				"runtime_kernel_mount", "runtime_initrd_mount", "microvm_create", "microvm_start",
+			))
+		})
+	}
+}
+
 func TestMicroVMDeletePlan_releasesTheSnapshotRef(t *testing.T) {
 	testCases := []struct {
 		name       string

@@ -27,7 +27,7 @@ const (
 	// new firecracker process to answer.
 	defaultAPIReadyTimeout = 10 * time.Second
 	// apiPollInterval is the time between two checks of the API socket.
-	apiPollInterval = 20 * time.Millisecond
+	apiPollInterval = 5 * time.Millisecond
 )
 
 var errSnapshotPathNotAbsolute = errors.New("snapshot directory is not an absolute path")
