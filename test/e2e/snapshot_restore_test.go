@@ -70,10 +70,16 @@ type snapshotRestoreCase struct {
 	// apiSocketFile is the socket in the socket directory of a microvm which
 	// the VMM listens on.
 	apiSocketFile string
+	// snapshotFiles are the provider-specific regular files expected in the
+	// snapshot directory, relative to it.
+	snapshotFiles []string
 	// retainedFiles are the files of the snapshot directory which a deleted
 	// snapshot keeps while a restored microvm uses them. With none, the
 	// directory goes when the snapshot is deleted.
 	retainedFiles []string
+	// rejectedMemoryMode is a memory mode which the provider does not support
+	// on restore. When set, the test checks that a restore with it is refused.
+	rejectedMemoryMode types.MemoryMode
 }
 
 // snapshotVM is a microvm of the snapshot and restore test.
@@ -93,9 +99,28 @@ func (v snapshotVM) String() string {
 // kernel of the overlay boot test.
 func TestE2EFirecrackerSnapshotRestore(t *testing.T) {
 	testSnapshotRestore(t, snapshotRestoreCase{
-		kernel:        overlayKernel(t, "firecracker-6.1"),
-		apiSocketFile: "firecracker.sock",
-		retainedFiles: []string{models.SnapshotMemoryFile, models.SnapshotVMStateFile},
+		kernel:             overlayKernel(t, "firecracker-6.1"),
+		apiSocketFile:      "firecracker.sock",
+		snapshotFiles:      []string{models.SnapshotVMStateFile, models.SnapshotMemoryFile},
+		retainedFiles:      []string{models.SnapshotMemoryFile, models.SnapshotVMStateFile},
+		rejectedMemoryMode: types.MemoryMode_COPY,
+	})
+}
+
+// TestE2ECloudHypervisorSnapshotRestore takes a snapshot of a running microvm
+// with an overlay root and restores it twice, on Cloud Hypervisor with the 6.2
+// kernel of the overlay boot test.
+func TestE2ECloudHypervisorSnapshotRestore(t *testing.T) {
+	testSnapshotRestore(t, snapshotRestoreCase{
+		kernel:        overlayKernel(t, "cloudhypervisor-6.2"),
+		apiSocketFile: "cloudhypervisor.sock",
+		snapshotFiles: []string{
+			filepath.Join(models.SnapshotVMStateFile, "config.json"),
+			filepath.Join(models.SnapshotVMStateFile, "state.json"),
+			filepath.Join(models.SnapshotVMStateFile, "memory-ranges"),
+		},
+		retainedFiles:      nil,
+		rejectedMemoryMode: types.MemoryMode_FILE,
 	})
 }
 
@@ -170,6 +195,11 @@ func testSnapshotRestore(t *testing.T, tc snapshotRestoreCase) {
 
 	log.Println("TEST STEP: checking that a restore which changes the vCPU count is refused")
 	verifyVCPUChangeRefused(run.microvms, run.snapshotUID, run.ns)
+
+	if tc.rejectedMemoryMode != types.MemoryMode_MEMORY_MODE_UNSPECIFIED {
+		log.Printf("TEST STEP: checking that a restore with memory mode %s is refused", tc.rejectedMemoryMode)
+		verifyMemoryModeRefused(run.microvms, run.snapshotUID, run.ns, tc.rejectedMemoryMode)
+	}
 
 	for generation := 1; generation <= 2; generation++ {
 		vm := run.restore(generation)
@@ -320,7 +350,9 @@ func (s *snapshotRun) verifySnapshot() {
 		gap, lines[gapAt].Text, lines[gapAt+1].Text, snapshotMaxPause, u.CounterInterval+counterScheduleSlack)
 
 	log.Printf("TEST STEP: checking the files of the snapshot in %s", s.snapshotDir)
-	verifySnapshotFiles(s.snapshotDir, s.source, s.sourceSpec, s.provider, s.requested, readyAt, s.labels)
+	verifySnapshotFiles(
+		s.snapshotDir, s.tc.snapshotFiles, s.source, s.sourceSpec, s.provider, s.requested, readyAt, s.labels,
+	)
 }
 
 func (s *snapshotRun) restore(generation int) snapshotVM {
@@ -394,12 +426,16 @@ func (s *snapshotRun) verifySeparate() {
 	if len(s.tc.retainedFiles) > 0 {
 		Expect(refs).To(ConsistOf(s.restored[0].uid, s.restored[1].uid),
 			"the snapshot does not have a reference for each of the restored MicroVMs")
+	} else {
+		Expect(refs).To(BeEmpty(),
+			"a snapshot restored in COPY mode must not hold references to restored MicroVMs")
 	}
 }
 
 // deleteAll deletes the snapshot while the restored microvms run, then the
 // microvms, and checks that the files of the snapshot go with the last
-// restored microvm, and that nothing is left.
+// restored microvm (or right away when the provider copies memory on restore),
+// and that nothing is left.
 func (s *snapshotRun) deleteAll() {
 	log.Println("TEST STEP: deleting the snapshot while the restored MicroVMs run")
 	Expect(u.DeleteSnapshot(s.snapshots, s.snapshotUID)).To(Succeed())
@@ -414,7 +450,12 @@ func (s *snapshotRun) deleteAll() {
 
 	first, last := s.restored[0], s.restored[1]
 
-	log.Printf("TEST STEP: deleting %s, the snapshot has to keep its files for %s", first, last)
+	if len(s.tc.retainedFiles) > 0 {
+		log.Printf("TEST STEP: deleting %s, the snapshot has to keep its files for %s", first, last)
+	} else {
+		log.Printf("TEST STEP: deleting %s", first)
+	}
+
 	deleteSnapshotVM(s.microvms, s.ns, first)
 
 	if len(s.tc.retainedFiles) > 0 {
@@ -423,9 +464,12 @@ func (s *snapshotRun) deleteAll() {
 		refs, err := u.DirEntries(filepath.Join(s.snapshotDir, u.SnapshotRefsDir))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(refs).To(Equal([]string{last.uid}), "the references after %s was deleted", first)
+
+		log.Printf("TEST STEP: deleting %s, the last MicroVM which uses the snapshot", last)
+	} else {
+		log.Printf("TEST STEP: deleting %s", last)
 	}
 
-	log.Printf("TEST STEP: deleting %s, the last MicroVM which uses the snapshot", last)
 	deleteSnapshotVM(s.microvms, s.ns, last)
 
 	Eventually(func() error {
@@ -576,6 +620,7 @@ func waitForSnapshotReady(client snapv1.SnapshotServiceClient, uid string) *type
 // to its directory.
 func verifySnapshotFiles(
 	dir string,
+	providerFiles []string,
 	source snapshotVM,
 	sourceSpec *types.MicroVMSpec,
 	provider u.Provider,
@@ -590,11 +635,13 @@ func verifySnapshotFiles(
 	modes, err := u.FileModes(dir)
 	Expect(err).NotTo(HaveOccurred())
 
-	for _, name := range []string{
-		models.SnapshotDescriptorFilename, models.SnapshotSpecFilename,
-		models.SnapshotVMStateFile, models.SnapshotMemoryFile, u.SnapshotRWDisk,
-	} {
-		Expect(modes).To(HaveKey(name), "the snapshot has no file %s, it has: %s", name, strings.Join(names, ", "))
+	expectedFiles := append(
+		[]string{models.SnapshotDescriptorFilename, models.SnapshotSpecFilename, u.SnapshotRWDisk},
+		providerFiles...,
+	)
+
+	for _, name := range expectedFiles {
+		Expect(modes).To(HaveKey(name), "the snapshot has no file %s, it has: %s", name, strings.Join(keysOf(modes), ", "))
 	}
 
 	wrongModes := []string{}
@@ -673,6 +720,8 @@ func verifyDescriptor(
 
 	if provider.Name == models.VMMTypeFirecracker {
 		Expect(desc.FCSnapshotVersion).NotTo(BeEmpty())
+	} else {
+		Expect(desc.FCSnapshotVersion).To(BeEmpty())
 	}
 
 	if runtime.GOARCH == "amd64" {
@@ -725,6 +774,29 @@ func verifyVCPUChangeRefused(client v1alpha1.MicroVMClient, snapshotUID, ns stri
 	Expect(status.Code(err)).To(Equal(codes.InvalidArgument), "the restore with 4 vCPUs was refused with: %s", err)
 
 	log.Printf("TEST INFO: the restore with 4 vCPUs was refused with: %s", err)
+
+	Expect(u.ListMVMs(client, ns, ptr.String(name)).Microvm).To(BeEmpty())
+}
+
+// verifyMemoryModeRefused asks for a restore with a memory mode which the
+// provider does not support, and checks that it is refused with
+// InvalidArgument and no microvm is created.
+func verifyMemoryModeRefused(client v1alpha1.MicroVMClient, snapshotUID, ns string, mode types.MemoryMode) {
+	const name = "mvm-snap-memory-mode"
+
+	_, err := u.RestoreMVM(client,
+		&types.SnapshotSource{
+			Snapshot:   u.SnapshotRefOf(snapshotUID),
+			Name:       name,
+			MemoryMode: mode,
+		},
+		nil,
+	)
+	Expect(err).To(HaveOccurred(), "the restore with memory mode %s was not refused", mode)
+	Expect(status.Code(err)).To(Equal(codes.InvalidArgument),
+		"the restore with memory mode %s was refused with: %s", mode, err)
+
+	log.Printf("TEST INFO: the restore with memory mode %s was refused with: %s", mode, err)
 
 	Expect(u.ListMVMs(client, ns, ptr.String(name)).Microvm).To(BeEmpty())
 }
