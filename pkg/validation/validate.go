@@ -38,6 +38,8 @@ func NewValidator() Validator {
 	_ = validator.RegisterValidation("noReadOnlyOverlay", customNoReadOnlyOverlayValidator, false)
 	_ = validator.RegisterValidation("overlayMinSize", customOverlayMinSizeValidator, false)
 	_ = validator.RegisterValidation("noOverlayVolumes", customNoOverlayVolumesValidator, false)
+	_ = validator.RegisterValidation("rootMountPoint", customRootMountPointValidator, false)
+	_ = validator.RegisterValidation("noRootMountPoint", customNoRootMountPointValidator, false)
 	validator.RegisterStructValidation(customMicroVMSpecStructLevelValidation, models.MicroVMSpec{})
 
 	return &validate{
@@ -207,6 +209,28 @@ func customUniqueMountPointsValidator(fieldLevel playgroundValidator.FieldLevel)
 		}
 
 		seen[volume.MountPoint] = true
+	}
+
+	return true
+}
+
+// customRootMountPointValidator ensures the root volume is mounted at "/" when it has a
+// mount point. The root is always at "/", so any other value would be silently ignored.
+func customRootMountPointValidator(fieldLevel playgroundValidator.FieldLevel) bool {
+	volume, _ := fieldLevel.Field().Interface().(models.Volume)
+
+	return volume.MountPoint == "" || volume.MountPoint == "/"
+}
+
+// customNoRootMountPointValidator ensures no additional volume is mounted at "/", which
+// the root volume already occupies.
+func customNoRootMountPointValidator(fieldLevel playgroundValidator.FieldLevel) bool {
+	field, _ := fieldLevel.Field().Interface().(models.Volumes)
+
+	for _, volume := range field {
+		if volume.MountPoint == "/" {
+			return false
+		}
 	}
 
 	return true
