@@ -300,6 +300,60 @@ func TestValidation_DuplicateMountPoint(t *testing.T) {
 	Expect(valErrors[0].Tag()).To(Equal("uniqueMountPoints"))
 }
 
+func TestValidation_RootMountPoint(t *testing.T) {
+	RegisterTestingT(t)
+
+	extraVolume := func(mountPoint string) models.Volume {
+		return models.Volume{
+			ID:         "extra",
+			MountPoint: mountPoint,
+			Source: models.VolumeSource{
+				Container: &models.ContainerVolumeSource{Image: "docker.io/library/ubuntu:latest"},
+			},
+		}
+	}
+
+	tt := []struct {
+		name        string
+		rootMount   string
+		extraMount  string
+		valid       bool
+		expectedTag string
+	}{
+		{name: "root without a mount point", valid: true},
+		{name: "root mounted at slash", rootMount: "/", valid: true},
+		{name: "root mounted elsewhere", rootMount: "/data", valid: false, expectedTag: "rootMountPoint"},
+		{name: "additional volume at slash", extraMount: "/", valid: false, expectedTag: "noRootMountPoint"},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			RegisterTestingT(t)
+
+			vm := basicMicroVM
+			vm.Spec.RootVolume.MountPoint = tc.rootMount
+			if tc.extraMount != "" {
+				vm.Spec.AdditionalVolumes = models.Volumes{extraVolume(tc.extraMount)}
+			}
+
+			err := NewValidator().ValidateStruct(vm)
+			if tc.valid {
+				Expect(err).ToNot(HaveOccurred())
+
+				return
+			}
+
+			Expect(err).To(HaveOccurred())
+
+			var valErrors validator.ValidationErrors
+
+			Expect(errors.As(err, &valErrors)).To(BeTrue())
+			Expect(valErrors).To(HaveLen(1))
+			Expect(valErrors[0].Tag()).To(Equal(tc.expectedTag))
+		})
+	}
+}
+
 var basicMicroVM = models.MicroVM{
 	Spec: models.MicroVMSpec{
 		VCPU:       2,
