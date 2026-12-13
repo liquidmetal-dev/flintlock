@@ -53,10 +53,14 @@ func CheckCapability(provider ports.MicroVMService) error {
 	return nil
 }
 
-// CheckSpec rejects a microvm whose volumes a snapshot cannot capture, or whose
-// guest-agent is not ready.
+// CheckSpec rejects a microvm whose volumes or network interfaces a snapshot
+// cannot capture, or whose guest-agent is not ready.
 func CheckSpec(vm *models.MicroVM) error {
 	if err := checkVolumes(vm); err != nil {
+		return err
+	}
+
+	if err := checkNetworkInterfaces(vm); err != nil {
 		return err
 	}
 
@@ -106,6 +110,22 @@ func checkVolumes(vm *models.MicroVM) error {
 		return coreerrs.NewFailedPrecondition(fmt.Sprintf(
 			"microvm %s has additional volumes: a microvm with additional volumes cannot be snapshotted", uid,
 		))
+	}
+
+	return nil
+}
+
+// checkNetworkInterfaces rejects a microvm with a macvtap network interface, as
+// macvtap devices cannot be restored in this version.
+func checkNetworkInterfaces(vm *models.MicroVM) error {
+	for i := range vm.Spec.NetworkInterfaces {
+		iface := &vm.Spec.NetworkInterfaces[i]
+		if iface.Type == models.IfaceTypeMacvtap {
+			return coreerrs.NewFailedPrecondition(fmt.Sprintf(
+				"microvm %s has macvtap interface %s: a microvm with a macvtap interface cannot be snapshotted",
+				vm.ID.UID(), iface.GuestDeviceName,
+			))
+		}
 	}
 
 	return nil

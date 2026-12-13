@@ -671,50 +671,23 @@ func macvtapSourceSpec() *models.MicroVMSpec {
 	return spec
 }
 
-func TestApp_CreateMicroVM_RestoreMacvtapOnce(t *testing.T) {
-	testCases := []struct {
-		name       string
-		generation int
-		expectErr  bool
-	}{
-		{name: "first restore", generation: 1},
-		{name: "second restore", generation: 2, expectErr: true},
-		{name: "later restore", generation: 5, expectErr: true},
-	}
+func TestApp_CreateMicroVM_RestoreRejectsMacvtap(t *testing.T) {
+	RegisterTestingT(t)
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			RegisterTestingT(t)
+	app, mocks := newRestoreTestApp(t)
+	desc := restoreDescriptor(models.VMMTypeCloudHypervisor)
+	writeSnapshotFiles(t, mocks.fs, desc, macvtapSourceSpec())
 
-			app, mocks := newRestoreTestApp(t)
-			desc := restoreDescriptor(models.VMMTypeCloudHypervisor)
-			writeSnapshotFiles(t, mocks.fs, desc, macvtapSourceSpec())
+	expectRestoreLookups(mocks, readySnapshot(), restoreFacts(desc), models.VMMTypeCloudHypervisor)
+	mocks.ch.EXPECT().Capabilities().
+		Return(append(models.Capabilities{models.MacvtapCapability}, restoreCapabilities...)).AnyTimes()
+	mocks.ids.EXPECT().GenerateRandom().Return(restoreNewUID, nil)
 
-			expectRestoreLookups(mocks, readySnapshot(), restoreFacts(desc), models.VMMTypeCloudHypervisor)
-			mocks.ch.EXPECT().Capabilities().Return(append(models.Capabilities{models.MacvtapCapability}, restoreCapabilities...)).AnyTimes()
-			mocks.ids.EXPECT().GenerateRandom().Return(restoreNewUID, nil)
-			mocks.repo.EXPECT().Get(gomock.Any(), gomock.Any()).Return(nil, nil)
-			mocks.snapshots.EXPECT().NextGeneration(gomock.Any(), testSnapshotUID).Return(tc.generation, nil)
-
-			if !tc.expectErr {
-				mocks.repo.EXPECT().Save(gomock.Any(), gomock.Any()).DoAndReturn(
-					func(_ context.Context, vm *models.MicroVM) (*models.MicroVM, error) { return vm, nil })
-				mocks.events.EXPECT().Publish(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			}
-
-			_, err := app.CreateMicroVM(context.Background(), restoreRequest(defaultSnapshotSource()))
-
-			if !tc.expectErr {
-				Expect(err).NotTo(HaveOccurred())
-
-				return
-			}
-
-			// The refusal comes before the spec is saved: Save is not expected.
-			Expect(coreerrs.IsFailedPrecondition(err)).To(BeTrue(), "got %v", err)
-			Expect(err).To(MatchError(ContainSubstring("it can be restored only once")))
-		})
-	}
+	// Rejected synchronously before NextGeneration or Save is called.
+	_, err := app.CreateMicroVM(context.Background(), restoreRequest(defaultSnapshotSource()))
+	Expect(err).To(HaveOccurred())
+	Expect(coreerrs.IsFailedPrecondition(err)).To(BeTrue(), "got %v", err)
+	Expect(err).To(MatchError(ContainSubstring("restoring a microvm with a macvtap interface is not supported")))
 }
 
 // TestApp_CreateMicroVM_RestoreTwice restores one snapshot twice. Each

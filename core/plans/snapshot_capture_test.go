@@ -618,6 +618,15 @@ func TestRunSnapshotCapture_CheckRefuses(t *testing.T) {
 			expectErr: "additional volumes",
 		},
 		{
+			name: "macvtap interface",
+			mutate: func(vm *models.MicroVM) {
+				vm.Spec.NetworkInterfaces = []models.NetworkInterface{
+					{GuestDeviceName: "eth0", Type: models.IfaceTypeMacvtap},
+				}
+			},
+			expectErr: "macvtap interface",
+		},
+		{
 			name:      "guest agent not ready",
 			mutate:    func(vm *models.MicroVM) { vm.Status.Conditions = nil },
 			expectErr: "guest agent",

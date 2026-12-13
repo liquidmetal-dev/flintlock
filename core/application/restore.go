@@ -79,6 +79,13 @@ func (a *app) restoreMicroVM(ctx context.Context, req *models.MicroVM) (*models.
 		return nil, err
 	}
 
+	if hasMacvtap(sourceSpec) {
+		return nil, coreerrs.NewFailedPrecondition(fmt.Sprintf(
+			"snapshot %s has a macvtap interface: restoring a microvm with a macvtap interface is not supported",
+			snapshot.UID,
+		))
+	}
+
 	mode, err := restoreMemoryMode(sourceSpec.Provider, source.MemoryMode)
 	if err != nil {
 		return nil, err
@@ -91,7 +98,7 @@ func (a *app) restoreMicroVM(ctx context.Context, req *models.MicroVM) (*models.
 		return nil, fmt.Errorf("an error occurred when attempting to validate the restored microvm spec: %w", validErr)
 	}
 
-	createdMVM, err := a.saveRestoredMicroVM(ctx, snapshot, sourceSpec, mvm)
+	createdMVM, err := a.saveRestoredMicroVM(ctx, snapshot, mvm)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +117,6 @@ func (a *app) restoreMicroVM(ctx context.Context, req *models.MicroVM) (*models.
 func (a *app) saveRestoredMicroVM(
 	ctx context.Context,
 	snapshot *models.Snapshot,
-	sourceSpec *models.MicroVMSpec,
 	mvm *models.MicroVM,
 ) (*models.MicroVM, error) {
 	a.vmLocks.Lock(mvm.ID.UID())
@@ -127,16 +133,6 @@ func (a *app) saveRestoredMicroVM(
 	generation, err := a.ports.SnapshotRepo.NextGeneration(ctx, snapshot.UID)
 	if err != nil {
 		return nil, fmt.Errorf("taking the restore generation of snapshot %s: %w", snapshot.UID, err)
-	}
-
-	// The check uses the generation that this restore took, so two restores
-	// at once cannot both pass. A refused restore still uses up a generation,
-	// but the snapshot cannot be restored again anyway.
-	if generation > 1 && hasMacvtap(sourceSpec) {
-		return nil, coreerrs.NewFailedPrecondition(fmt.Sprintf(
-			"snapshot %s has a macvtap interface and was already restored: it can be restored only once",
-			snapshot.UID,
-		))
 	}
 
 	mvm.Spec.SnapshotSource.Generation = generation
@@ -475,9 +471,8 @@ func addRestoreMarkers(mvm *models.MicroVM, snapshotUID string, generation int) 
 	}
 }
 
-// hasMacvtap reports whether the spec has a macvtap interface. A macvtap
-// device is bound to the MAC address of the guest, so two restores of one
-// snapshot would share it (SNAP-CLN-004).
+// hasMacvtap reports whether the spec has a macvtap interface. Macvtap
+// interfaces are not supported for restore in this version.
 func hasMacvtap(spec *models.MicroVMSpec) bool {
 	for i := range spec.NetworkInterfaces {
 		if spec.NetworkInterfaces[i].Type == models.IfaceTypeMacvtap {
