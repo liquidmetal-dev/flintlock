@@ -69,9 +69,7 @@ func TestApp_CreateMicroVM(t *testing.T) {
 				rm.Get(
 					gomock.AssignableToTypeOf(context.Background()),
 					gomock.Eq(ports.RepositoryGetOptions{
-						Name:      "id1234",
-						Namespace: defaults.MicroVMNamespace,
-						UID:       testUID,
+						UID: testUID,
 					}),
 				).Return(nil, nil)
 
@@ -109,9 +107,7 @@ func TestApp_CreateMicroVM(t *testing.T) {
 				rm.Get(
 					gomock.AssignableToTypeOf(context.Background()),
 					gomock.Eq(ports.RepositoryGetOptions{
-						Name:      "id1234",
-						Namespace: "default",
-						UID:       testUID,
+						UID: testUID,
 					}),
 				).Return(
 					nil,
@@ -151,9 +147,7 @@ func TestApp_CreateMicroVM(t *testing.T) {
 				rm.Get(
 					gomock.AssignableToTypeOf(context.Background()),
 					gomock.Eq(ports.RepositoryGetOptions{
-						Name:      "id1234",
-						Namespace: "default",
-						UID:       testUID,
+						UID: testUID,
 					}),
 				).Return(
 					createTestSpec("id1234", "default", testUID),
@@ -171,9 +165,7 @@ func TestApp_CreateMicroVM(t *testing.T) {
 				rm.Get(
 					gomock.AssignableToTypeOf(context.Background()),
 					gomock.Eq(ports.RepositoryGetOptions{
-						Name:      "id1234",
-						Namespace: "default",
-						UID:       testUID,
+						UID: testUID,
 					}),
 				).Return(
 					nil,
@@ -214,9 +206,7 @@ func TestApp_CreateMicroVM(t *testing.T) {
 				rm.Get(
 					gomock.AssignableToTypeOf(context.Background()),
 					gomock.Eq(ports.RepositoryGetOptions{
-						Name:      "id1234",
-						Namespace: "default",
-						UID:       testUID,
+						UID: testUID,
 					}),
 				).Return(nil, nil)
 			},

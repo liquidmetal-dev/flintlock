@@ -18,8 +18,10 @@ import (
 )
 
 const (
-	backoffBaseInSeconds = 20
-	lockedRequeueDelay   = 5 * time.Second
+	backoffBaseInSeconds    = 20
+	lockedRequeueDelay      = 5 * time.Second
+	restoreCleanupTimeout   = 30 * time.Second
+	restoreSaveStateTimeout = 10 * time.Second
 )
 
 // ReconcileMicroVM reconciles the microvm while it holds its lock. When other work,
@@ -230,9 +232,15 @@ func (a *app) failRestore(
 		VM:              spec,
 	})
 
-	if _, err := planner.NewActuator().Execute(ctx, cleanup, executionID); err != nil {
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), restoreCleanupTimeout)
+	defer cancelCleanup()
+
+	if _, err := planner.NewActuator().Execute(cleanupCtx, cleanup, executionID); err != nil {
 		logger.WithError(err).Error("Cleaning up the failed restore")
 	}
 
-	return a.saveState(ctx, spec, plan, models.FailedState)
+	saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), restoreSaveStateTimeout)
+	defer cancelSave()
+
+	return a.saveState(saveCtx, spec, plan, models.FailedState)
 }

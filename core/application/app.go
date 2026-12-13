@@ -21,9 +21,10 @@ type App interface {
 
 func New(cfg *Config, ports *ports.Collection) App {
 	return &app{
-		cfg:     cfg,
-		ports:   ports,
-		vmLocks: NewVMLocks(),
+		cfg:           cfg,
+		ports:         ports,
+		vmLocks:       NewVMLocks(),
+		snapshotLocks: NewVMLocks(),
 
 		lockedRequeueDelay: lockedRequeueDelay,
 	}
@@ -41,6 +42,9 @@ type app struct {
 
 	// vmLocks keeps a snapshot capture and other work on the same microvm apart.
 	vmLocks *VMLocks
+
+	// snapshotLocks ensures only one worker reconciles a given snapshot UID at a time.
+	snapshotLocks *VMLocks
 
 	// lockedRequeueDelay is how long a reconcile of a locked microvm waits before
 	// it is tried again.

@@ -329,7 +329,83 @@ func TestNewNetworkInterface_createError(t *testing.T) {
 
 	_, err = step.Do(ctx)
 	g.Expect(err).To(g.MatchError(errors.ErrParentIfaceRequiredForAttachingTap))
+	g.Expect(status.HostDeviceName).To(g.BeEmpty())
 
 	verifyErr := step.Verify(ctx)
 	g.Expect(verifyErr).To(g.BeNil())
+}
+
+func TestNewNetworkInterfaceWithName_createsRequestedDevice(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	g.RegisterTestingT(t)
+
+	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
+	status := &models.NetworkInterfaceStatus{}
+	iface := &models.NetworkInterface{
+		GuestDeviceName: defaultEthDevice,
+		GuestMAC:        defaultMACAddress,
+		Type:            models.IfaceTypeTap,
+	}
+	svc := mock.NewMockNetworkService(mockCtrl)
+	ctx := context.Background()
+
+	step := network.NewNetworkInterfaceWithName(vmid, iface, status, "tapclone1", svc)
+
+	shouldDo, err := step.ShouldDo(ctx)
+	g.Expect(err).To(g.BeNil())
+	g.Expect(shouldDo).To(g.BeTrue())
+
+	svc.EXPECT().
+		IfaceExists(gomock.Eq(ctx), gomock.Eq("tapclone1")).
+		Return(false, nil).
+		Times(1)
+
+	svc.EXPECT().
+		IfaceCreate(gomock.Eq(ctx), gomock.Eq(ports.IfaceCreateInput{
+			DeviceName: "tapclone1",
+			Type:       models.IfaceTypeTap,
+			MAC:        defaultMACAddress,
+			Attach:     true,
+		})).
+		Return(&ports.IfaceDetails{
+			DeviceName: "tapclone1",
+			Type:       models.IfaceTypeTap,
+			MAC:        defaultMACAddress,
+			Index:      7,
+		}, nil).
+		Times(1)
+
+	_, err = step.Do(ctx)
+	g.Expect(err).To(g.BeNil())
+	g.Expect(status.HostDeviceName).To(g.Equal("tapclone1"))
+	g.Expect(status.Index).To(g.Equal(7))
+}
+
+func TestNewNetworkInterfaceWithName_rejectsExistingDeviceCollision(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	g.RegisterTestingT(t)
+
+	vmid, _ := models.NewVMID(vmName, nsName, vmUID)
+	status := &models.NetworkInterfaceStatus{}
+	iface := &models.NetworkInterface{
+		GuestDeviceName: defaultEthDevice,
+		Type:            models.IfaceTypeTap,
+	}
+	svc := mock.NewMockNetworkService(mockCtrl)
+	ctx := context.Background()
+
+	step := network.NewNetworkInterfaceWithName(vmid, iface, status, "br0", svc)
+
+	svc.EXPECT().
+		IfaceExists(gomock.Eq(ctx), gomock.Eq("br0")).
+		Return(true, nil).
+		Times(1)
+
+	_, err := step.Do(ctx)
+	g.Expect(err).To(g.MatchError(g.ContainSubstring(`host network interface "br0" already exists`)))
+	g.Expect(status.HostDeviceName).To(g.BeEmpty())
 }

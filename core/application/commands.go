@@ -97,9 +97,7 @@ func (a *app) CreateMicroVM(ctx context.Context, mvm *models.MicroVM) (*models.M
 
 func (a *app) checkMicroVMNotExists(ctx context.Context, vmid models.VMID) error {
 	foundMvm, err := a.ports.Repo.Get(ctx, ports.RepositoryGetOptions{
-		Name:      vmid.Name(),
-		Namespace: vmid.Namespace(),
-		UID:       vmid.UID(),
+		UID: vmid.UID(),
 	})
 	if err != nil {
 		if !coreerrs.IsSpecNotFound(err) {
@@ -108,11 +106,12 @@ func (a *app) checkMicroVMNotExists(ctx context.Context, vmid models.VMID) error
 	}
 
 	if foundMvm != nil {
-		return specAlreadyExistsError{
-			name:      vmid.Name(),
-			namespace: vmid.Namespace(),
-			uid:       vmid.UID(),
+		id := foundMvm.ID
+		if id.UID() == "" {
+			id = vmid
 		}
+
+		return coreerrs.NewSpecAlreadyExists(id.Name(), id.Namespace(), id.UID())
 	}
 
 	return nil
@@ -121,6 +120,19 @@ func (a *app) checkMicroVMNotExists(ctx context.Context, vmid models.VMID) error
 // saveNewMicroVM saves the spec of a new microvm as pending and publishes the
 // event that starts its reconcile.
 func (a *app) saveNewMicroVM(ctx context.Context, mvm *models.MicroVM) (*models.MicroVM, error) {
+	createdMVM, err := a.persistNewMicroVM(ctx, mvm)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := a.publishMicroVMCreated(ctx, mvm); err != nil {
+		return nil, err
+	}
+
+	return createdMVM, nil
+}
+
+func (a *app) persistNewMicroVM(ctx context.Context, mvm *models.MicroVM) (*models.MicroVM, error) {
 	mvm.Spec.CreatedAt = a.ports.Clock().Unix()
 	mvm.Status.State = models.PendingState
 	mvm.Status.Retry = 0
@@ -130,15 +142,19 @@ func (a *app) saveNewMicroVM(ctx context.Context, mvm *models.MicroVM) (*models.
 		return nil, fmt.Errorf("saving microvm spec: %w", err)
 	}
 
+	return createdMVM, nil
+}
+
+func (a *app) publishMicroVMCreated(ctx context.Context, mvm *models.MicroVM) error {
 	if err := a.ports.EventService.Publish(ctx, defaults.TopicMicroVMEvents, &events.MicroVMSpecCreated{
 		ID:        mvm.ID.Name(),
 		Namespace: mvm.ID.Namespace(),
 		UID:       mvm.ID.UID(),
 	}); err != nil {
-		return nil, fmt.Errorf("publishing microvm created event: %w", err)
+		return fmt.Errorf("publishing microvm created event: %w", err)
 	}
 
-	return createdMVM, nil
+	return nil
 }
 
 // checkProviderCapabilities rejects a spec that requests features the selected

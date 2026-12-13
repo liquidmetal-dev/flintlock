@@ -125,6 +125,33 @@ func IsSpecNotFound(err error) bool {
 	return errors.As(err, e)
 }
 
+// NewSpecAlreadyExists returns the error for a microvm spec whose identifier is already taken.
+func NewSpecAlreadyExists(name, namespace, uid string) error {
+	return specAlreadyExistsError{
+		name:      name,
+		namespace: namespace,
+		uid:       uid,
+	}
+}
+
+type specAlreadyExistsError struct {
+	name      string
+	namespace string
+	uid       string
+}
+
+// Error returns the error message.
+func (e specAlreadyExistsError) Error() string {
+	return fmt.Sprintf("microvm spec %s/%s/%s already exists", e.namespace, e.name, e.uid)
+}
+
+// IsSpecAlreadyExists tests an error to see if it is a spec already exists error.
+func IsSpecAlreadyExists(err error) bool {
+	e := &specAlreadyExistsError{}
+
+	return errors.As(err, e)
+}
+
 func NewNotSupported(featureName string) error {
 	return notSupportedError{
 		unsupported: featureName,

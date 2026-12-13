@@ -110,6 +110,22 @@ func TestServer_CreateMicroVM_RestoreErrors(t *testing.T) {
 			expectCode: codes.FailedPrecondition,
 		},
 		{
+			name: "invalid uid",
+			req: func() *mvm1.CreateMicroVMRequest {
+				req := restoreCreateRequest()
+				req.SnapshotSource.Uid = ptr.String("..")
+
+				return req
+			},
+			expectCode: codes.InvalidArgument,
+		},
+		{
+			name:       "uid already exists",
+			req:        restoreCreateRequest,
+			ucErr:      coreerrs.NewSpecAlreadyExists("other", "other-ns", "existing-uid"),
+			expectCode: codes.AlreadyExists,
+		},
+		{
 			name:       "unsupported memory mode",
 			req:        restoreCreateRequest,
 			ucErr:      coreerrs.NewInvalidArgument("memory mode copy is not supported"),

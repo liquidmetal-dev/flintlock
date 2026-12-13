@@ -225,3 +225,51 @@ func TestApp_ReconcileSnapshot_PublishFailureDoesNotStopTheCapture(t *testing.T)
 
 	Expect(app.ReconcileSnapshot(context.Background(), testSnapshotUID)).To(Succeed())
 }
+
+func TestApp_ReconcileSnapshot_ConcurrentSameUIDSerialized(t *testing.T) {
+	RegisterTestingT(t)
+
+	app, m := newCaptureTestApp(t, &application.Config{})
+	vm := snapshotSourceVM()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	m.snapshots.EXPECT().Get(gomock.Any(), models.SnapshotRef{UID: testSnapshotUID}).
+		DoAndReturn(func(_ context.Context, _ models.SnapshotRef) (*models.Snapshot, error) {
+			close(started)
+			<-release
+
+			return pendingRecord(vm), nil
+		}).Times(1)
+	m.repo.EXPECT().Get(gomock.Any(), ports.RepositoryGetOptions{UID: testUID}).Return(vm, nil).Times(2)
+	m.provider.EXPECT().Drives(gomock.Any()).Return(models.Drives{{ID: "rw", Role: models.DriveRoleRootRW}}, nil)
+
+	calls := expectPhase(m, vm, models.SnapshotPhaseCapturing, "")
+	calls = append(calls,
+		m.provider.EXPECT().State(gomock.Any(), vm.ID.String()).Return(ports.MicroVMStateRunning, nil),
+		m.provider.EXPECT().Pause(gomock.Any(), vm).Return(nil),
+		m.provider.EXPECT().Snapshot(gomock.Any(), vm, captureTestDir).Return(nil),
+		m.volumes.EXPECT().Capture(gomock.Any(), ports.VolumeRef{VMID: vm.ID, VolumeID: "root"}, captureTestDir).
+			Return(&models.CapturedVolume{BaseDigest: "abc"}, nil),
+		m.provider.EXPECT().Resume(gomock.Any(), vm).Return(nil),
+		m.hostInfo.EXPECT().Facts(gomock.Any(), "mock").Return(&models.HostFacts{}, nil),
+		m.images.EXPECT().Digest(gomock.Any(), gomock.Any()).Return("sha256:abc", nil),
+	)
+	calls = append(calls, expectPhase(m, vm, models.SnapshotPhaseReady, "")...)
+	gomock.InOrder(calls...)
+
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- app.ReconcileSnapshot(context.Background(), testSnapshotUID)
+	}()
+
+	<-started
+
+	// A second worker receiving the same UID while the first is still before
+	// moving out of PENDING must skip immediately without calling Get or Capture.
+	Expect(app.ReconcileSnapshot(context.Background(), testSnapshotUID)).To(Succeed())
+
+	close(release)
+	Expect(<-firstDone).To(Succeed())
+}
