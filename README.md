@@ -21,7 +21,8 @@ However, it's useful for many other use cases where lightweight virtualization i
 
 Using API requests (via gRPC or HTTP):
 
-- Create, get, list and delete microVMs
+- Create, get, list, pause, resume and delete microVMs
+- Snapshot, restore and clone microVMs on a host (with overlay root volumes)
 - Run microVMs with Firecracker or Cloud Hypervisor, chosen per microVM
 - Configure microVM metadata via cloud-init, ignition etc
 - Use OCI images for microVM volumes, kernel and initrd

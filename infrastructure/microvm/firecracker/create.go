@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,6 +20,11 @@ import (
 	"github.com/liquidmetal-dev/flintlock/pkg/log"
 	"github.com/liquidmetal-dev/flintlock/pkg/process"
 )
+
+// socketDirPerm is the mode of the socket directory of a microvm.
+const socketDirPerm = 0o700
+
+var errSymlinkNotSupported = errors.New("file system does not support symlinks")
 
 // defaultVendorData is served when the spec has no vendor-data. Without it
 // MMDS returns 404 and cloud-init retries the URL for about 10 seconds.
@@ -78,17 +84,26 @@ func (p *fcProvider) vmmConfig(vm *models.MicroVM, vmState State) (*VmmConfig, e
 	return CreateConfig(WithMicroVM(vm, opts...), WithState(vmState), WithVsock(vm, vmState))
 }
 
-// command returns the command that starts firecracker for a microvm. The
-// working directory of the process is the state directory of the microvm, so
-// that the relative drive paths of an overlay root resolve to its own disks.
+// command returns the command that starts firecracker for a microvm from its
+// config file.
 func (p *fcProvider) command(vm *models.MicroVM, vmState State) *exec.Cmd {
-	args := []string{"--id", vm.ID.UID(), "--boot-timer", "--no-api"}
-	args = append(args, "--config-file", vmState.ConfigPath())
-	args = append(args, "--metadata", vmState.MetadataPath())
+	return p.vmmCommand(vm, vmState,
+		"--config-file", vmState.ConfigPath(),
+		"--metadata", vmState.MetadataPath(),
+	)
+}
+
+// vmmCommand returns the command that starts firecracker for a microvm, with
+// the arguments every microvm has and then args. The working directory of the
+// process is the state directory of the microvm, so that the relative drive
+// paths of an overlay root resolve to its own disks.
+func (p *fcProvider) vmmCommand(vm *models.MicroVM, vmState State, args ...string) *exec.Cmd {
+	allArgs := []string{"--id", vm.ID.UID(), "--boot-timer", "--api-sock", vmState.APISockPath()}
+	allArgs = append(allArgs, args...)
 
 	cmd := firecracker.VMCommandBuilder{}.
 		WithBin(p.config.FirecrackerBin).
-		WithArgs(args).
+		WithArgs(allArgs).
 		Build(context.TODO()) //nolint: contextcheck // Intentional.
 
 	cmd.Dir = vmState.Root()
@@ -111,19 +126,25 @@ func (p *fcProvider) startFirecracker(cmd *exec.Cmd, vmState State, detached boo
 	cmd.Stdout = stdOutFile
 	cmd.Stdin = &bytes.Buffer{}
 
-	var startErr error
-
-	if detached {
-		startErr = process.DetachedStart(cmd)
-	} else {
-		startErr = cmd.Start()
-	}
-
-	if startErr != nil {
-		return nil, fmt.Errorf("starting firecracker process: %w", startErr)
+	if err := p.startProcess(cmd, detached); err != nil {
+		return nil, fmt.Errorf("starting firecracker process: %w", err)
 	}
 
 	return cmd.Process, nil
+}
+
+// startProcess starts the firecracker process of cmd. Tests set startVMM to
+// run something else.
+func (p *fcProvider) startProcess(cmd *exec.Cmd, detached bool) error {
+	if p.startVMM != nil {
+		return p.startVMM(cmd, detached)
+	}
+
+	if detached {
+		return process.DetachedStart(cmd)
+	}
+
+	return cmd.Start()
 }
 
 func (p *fcProvider) ensureState(vmState State) error {
@@ -138,10 +159,18 @@ func (p *fcProvider) ensureState(vmState State) error {
 		}
 	}
 
+	if err := p.ensureSocketLink(vmState); err != nil {
+		return err
+	}
+
 	// Remove any stale guest-agent vsock socket so the VMM can bind on (re)create. The VMM isn't
 	// running, so a socket left in the state dir by an older flintlock can go too.
 	if err := shared.RemoveStaleSockets(p.fs, vmState.VSockPath(), vmState.legacyVSockPath()); err != nil {
 		return fmt.Errorf("removing stale vsock socket: %w", err)
+	}
+
+	if err := shared.RemoveStaleSockets(p.fs, vmState.APISockPath()); err != nil {
+		return fmt.Errorf("removing stale api socket: %w", err)
 	}
 
 	logFile, err := p.fs.OpenFile(vmState.LogPath(), os.O_WRONLY|os.O_CREATE|os.O_APPEND, defaults.DataFilePerm)
@@ -157,6 +186,44 @@ func (p *fcProvider) ensureState(vmState State) error {
 	}
 
 	metricsFile.Close()
+
+	return nil
+}
+
+// ensureSocketLink creates the socket directory of the microvm and a link to it
+// in the state directory. The vsock path in the Firecracker configuration goes
+// through this link. A link with another target is replaced.
+func (p *fcProvider) ensureSocketLink(vmState State) error {
+	socketRoot := vmState.SocketRoot()
+	link := vmState.SocketLinkPath()
+
+	if err := p.fs.MkdirAll(socketRoot, socketDirPerm); err != nil {
+		return fmt.Errorf("creating socket directory %s: %w", socketRoot, err)
+	}
+
+	// The create plan may have made the directory with a wider mode.
+	if err := p.fs.Chmod(socketRoot, socketDirPerm); err != nil {
+		return fmt.Errorf("setting mode of socket directory %s: %w", socketRoot, err)
+	}
+
+	linker, ok := p.fs.(afero.Linker)
+	if !ok {
+		return fmt.Errorf("creating socket link %s: %w", link, errSymlinkNotSupported)
+	}
+
+	if reader, ok := p.fs.(afero.LinkReader); ok {
+		if target, err := reader.ReadlinkIfPossible(link); err == nil && target == socketRoot {
+			return nil
+		}
+	}
+
+	if err := p.fs.Remove(link); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("removing stale socket link %s: %w", link, err)
+	}
+
+	if err := linker.SymlinkIfPossible(socketRoot, link); err != nil {
+		return fmt.Errorf("creating socket link %s: %w", link, err)
+	}
 
 	return nil
 }

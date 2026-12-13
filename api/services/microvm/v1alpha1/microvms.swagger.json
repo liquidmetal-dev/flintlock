@@ -30,18 +30,355 @@
           "default": {
             "description": "An unexpected error response.",
             "schema": {
-              "$ref": "#/definitions/rpcStatus"
+              "$ref": "#/definitions/googlerpcStatus"
             }
           }
         },
         "parameters": [
           {
             "name": "microvm",
+            "description": "Microvm is the specification of the microvm to create. Exactly one of microvm and\nsnapshot_source must be set.",
             "in": "body",
             "required": true,
             "schema": {
               "$ref": "#/definitions/typesMicroVMSpec"
             }
+          },
+          {
+            "name": "metadata",
+            "in": "query",
+            "required": false
+          },
+          {
+            "name": "snapshotSource.snapshot.uid",
+            "description": "UID is the unique identifier of the snapshot.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "snapshotSource.snapshot.named.name",
+            "description": "Name is the name of the resource.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "snapshotSource.snapshot.named.namespace",
+            "description": "Namespace is the namespace of the resource.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "snapshotSource.name",
+            "description": "Name is the name of the restored microvm. It is required.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "snapshotSource.namespace",
+            "description": "Namespace is the namespace of the restored microvm. It defaults to the namespace of\nthe source microvm.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "snapshotSource.uid",
+            "description": "UID is the unique identifier of the restored microvm. If it is not set, one is generated.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "snapshotSource.labels",
+            "description": "Labels are the labels of the restored microvm. If empty, the labels of the source\nmicrovm are used.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "snapshotSource.metadata",
+            "description": "Metadata is the metadata of the restored microvm. If empty, the metadata of the source\nmicrovm is used.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "snapshotSource.memoryMode",
+            "description": "MemoryMode selects how the guest memory is restored.\n\n - MEMORY_MODE_UNSPECIFIED: MEMORY_MODE_UNSPECIFIED uses the default of the provider: FILE for Firecracker and\nCOPY for Cloud Hypervisor.\n - FILE: FILE maps the snapshot memory file into the guest.\n - COPY: COPY copies the snapshot memory file into the guest memory.",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "enum": [
+              "MEMORY_MODE_UNSPECIFIED",
+              "FILE",
+              "COPY"
+            ],
+            "default": "MEMORY_MODE_UNSPECIFIED"
+          },
+          {
+            "name": "snapshotSource.force",
+            "description": "Force skips the compatibility checks that can be skipped. The checks for the VMM type,\nCPU architecture and guest-visible CPU configuration are never skipped.",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          }
+        ],
+        "tags": [
+          "MicroVM"
+        ]
+      }
+    },
+    "/v1alpha1/microvm/restore": {
+      "post": {
+        "operationId": "MicroVM_CreateMicroVM2",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1alpha1CreateMicroVMResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/googlerpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "snapshotSource",
+            "description": "SnapshotSource restores the microvm from a snapshot. Exactly one of microvm and\nsnapshot_source must be set.",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/typesSnapshotSource"
+            }
+          },
+          {
+            "name": "microvm.id",
+            "description": "ID is the identifier of the microvm.\nIf this empty at creation time a ID will be automatically generated.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.namespace",
+            "description": "Namespace is the name of the namespace the microvm belongs to.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.labels",
+            "description": "Labels allows you to include extra data for the microvms.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.vcpu",
+            "description": "VCPU specifies how many vcpu the machine will be allocated.",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "microvm.memoryInMb",
+            "description": "MemoryInMb is the amount of memory in megabytes that the machine will be allocated.",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "microvm.kernel.image",
+            "description": "Image is the container image to use.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.kernel.cmdline",
+            "description": "Cmdline is the additional kernel command line args. Each provider has its\nown recommended list, they will be used automatically. This field is for\nadditional values.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.kernel.filename",
+            "description": "Filename is used to specify the name of the kernel file\nin the Image.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.kernel.addNetworkConfig",
+            "description": "AddNetworkConfig if set to true indicates that the network-config kernel argument should be generated.",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "name": "microvm.initrd.image",
+            "description": "Image is the container image to use.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.initrd.filename",
+            "description": "Filename is used to specify the name of the kernel file\nin the Image. Defaults to initrd",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.rootVolume.id",
+            "description": "ID is the uinique identifier of the volume.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.rootVolume.isReadOnly",
+            "description": "IsReadOnly specifies that the volume is to be mounted readonly. It is not supported\nfor a virtiofs volume, and a spec that sets it for one is rejected.",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "name": "microvm.rootVolume.mountPoint",
+            "description": "MountPoint allows you to optionally specify a mount point for the volume. This only\napplies to additional volumes and it will use cloud-init to mount the volumes. A\nvirtiofs volume is mounted by its tag with the virtiofs filesystem type, which the\nguest kernel has to support.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.rootVolume.source.containerSource",
+            "description": "Container is used to specify a source of a volume as a OCI container.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.rootVolume.source.virtiofsSource",
+            "description": "Used for the virtiofs source path",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.rootVolume.partitionId",
+            "description": "PartitionID is the uuid of the boot partition.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.rootVolume.sizeInMb",
+            "description": "Size is the size to resize this volume to. In overlay mode it is the size of the\nwritable disk, and the minimum is 64 MB.",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "microvm.rootVolume.mode",
+            "description": "Mode selects how the volume is provisioned. The default is FULL. Only the root\nvolume can use OVERLAY, and a read-only root cannot use it.\n\nTODO: add rate limiting\n\n - FULL: FULL provisions the volume as a full copy of the image in a containerd snapshot.\n - OVERLAY: OVERLAY provisions the volume as a shared read-only base built from the image, plus\na writable disk for the microvm. The guest's init joins them with overlayfs.",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "enum": [
+              "FULL",
+              "OVERLAY"
+            ],
+            "default": "FULL"
+          },
+          {
+            "name": "microvm.metadata",
+            "description": "Metadata allows you to specify data to be added to the metadata service. The key is the name\nof the metadata item and the value is the base64 encoded contents of the metadata.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.createdAt",
+            "description": "CreatedAt indicates the time the microvm was created at.",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "microvm.updatedAt",
+            "description": "UpdatedAt indicates the time the microvm was last updated.",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "microvm.deletedAt",
+            "description": "DeletedAt indicates the time the microvm was marked as deleted.",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "microvm.uid",
+            "description": "UID is a globally unique identifier of the microvm.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.provider",
+            "description": "Provider allows you to specify the name of the microvm provider to use. If this isn't supplied\nthen the default provider will be used.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "microvm.allowGuestAgent",
+            "description": "AllowGuestAgent, when true, attaches a vsock device to the microvm so the in-guest\nguest-agent (https://github.com/liquidmetal-dev/guest-agent) can communicate with the host.",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "name": "microvm.cpuConfig.featuresToEnable",
+            "description": "FeaturesToEnable is a list of optional CPU features to enable. Supported by all providers,\nbut the accepted values are provider specific (e.g. named features such as \"amx\" for\nCloud Hypervisor, or numeric KVM capability IDs for Firecracker). The \"!\" prefix is\nreserved for KVMCapabilitiesToDisable and is not allowed here.",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "microvm.cpuConfig.kvmCapabilitiesToDisable",
+            "description": "KVMCapabilitiesToDisable is a list of KVM capability IDs to disable. Only supported by\nproviders that declare the KVMCapabilitiesDisable capability (currently Firecracker only).",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "microvm.balloon.freePageReporting",
+            "description": "FreePageReporting, when true, makes the guest report the memory it frees, and the VMM\nreturns that memory to the host. The guest kernel needs CONFIG_PAGE_REPORTING.",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
           },
           {
             "name": "metadata",
@@ -67,7 +404,7 @@
           "default": {
             "description": "An unexpected error response.",
             "schema": {
-              "$ref": "#/definitions/rpcStatus"
+              "$ref": "#/definitions/googlerpcStatus"
             }
           }
         },
@@ -103,7 +440,7 @@
           "default": {
             "description": "An unexpected error response.",
             "schema": {
-              "$ref": "#/definitions/rpcStatus"
+              "$ref": "#/definitions/googlerpcStatus"
             }
           }
         },
@@ -132,7 +469,71 @@
           "default": {
             "description": "An unexpected error response.",
             "schema": {
-              "$ref": "#/definitions/rpcStatus"
+              "$ref": "#/definitions/googlerpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "uid",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "MicroVM"
+        ]
+      }
+    },
+    "/v1alpha1/microvm/{uid}/pause": {
+      "post": {
+        "summary": "PauseMicroVM pauses the vCPUs of a running microvm. The microvm keeps its memory\nand its devices. It stays paused until ResumeMicroVM, also when flintlockd restarts.\nPausing a paused microvm succeeds. A microvm in another state fails with\nFAILED_PRECONDITION.",
+        "operationId": "MicroVM_PauseMicroVM",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/googlerpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "uid",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "MicroVM"
+        ]
+      }
+    },
+    "/v1alpha1/microvm/{uid}/resume": {
+      "post": {
+        "summary": "ResumeMicroVM resumes a paused microvm. Resuming a running microvm succeeds. A\nmicrovm in another state fails with FAILED_PRECONDITION.",
+        "operationId": "MicroVM_ResumeMicroVM",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/googlerpcStatus"
             }
           }
         },
@@ -162,7 +563,7 @@
           "default": {
             "description": "An unexpected error response.",
             "schema": {
-              "$ref": "#/definitions/rpcStatus"
+              "$ref": "#/definitions/googlerpcStatus"
             }
           }
         },
@@ -179,9 +580,11 @@
         "PENDING",
         "CREATED",
         "FAILED",
-        "DELETING"
+        "DELETING",
+        "PAUSED"
       ],
-      "default": "PENDING"
+      "default": "PENDING",
+      "description": " - PAUSED: PAUSED is a microvm whose vCPUs PauseMicroVM paused."
     },
     "MountMountType": {
       "type": "string",
@@ -202,18 +605,7 @@
       "default": "MACVTAP",
       "description": " - MACVTAP: MACVTAP represents a network interface that is macvtap.\n - TAP: TAP represents a network interface that is a tap."
     },
-    "protobufAny": {
-      "type": "object",
-      "properties": {
-        "@type": {
-          "type": "string",
-          "description": "A URL/resource name that uniquely identifies the type of the serialized\nprotocol buffer message. This string must contain at least\none \"/\" character. The last segment of the URL's path must represent\nthe fully qualified name of the type (as in\n`path/google.protobuf.Duration`). The name should be in a canonical form\n(e.g., leading \".\" is not accepted).\n\nIn practice, teams usually precompile into the binary all types that they\nexpect it to use in the context of Any. However, for URLs which use the\nscheme `http`, `https`, or no scheme, one can optionally set up a type\nserver that maps type URLs to message definitions as follows:\n\n* If no scheme is provided, `https` is assumed.\n* An HTTP GET on the URL must yield a [google.protobuf.Type][]\n  value in binary format, or produce an error.\n* Applications are allowed to cache lookup results based on the\n  URL, or have them precompiled into a binary to avoid any\n  lookup. Therefore, binary compatibility needs to be preserved\n  on changes to types. (Use versioned type names to manage\n  breaking changes.)\n\nNote: this functionality is not currently available in the official\nprotobuf release, and it is not used for type URLs beginning with\ntype.googleapis.com. As of May 2023, there are no widely used type server\nimplementations and no plans to implement one.\n\nSchemes other than `http`, `https` (or the empty scheme) might be\nused with implementation specific semantics."
-        }
-      },
-      "additionalProperties": {},
-      "description": "`Any` contains an arbitrary serialized protocol buffer message along with a\nURL that describes the type of the serialized message.\n\nProtobuf library provides support to pack/unpack Any values in the form\nof utility functions or additional generated methods of the Any type.\n\nExample 1: Pack and unpack a message in C++.\n\n    Foo foo = ...;\n    Any any;\n    any.PackFrom(foo);\n    ...\n    if (any.UnpackTo(\u0026foo)) {\n      ...\n    }\n\nExample 2: Pack and unpack a message in Java.\n\n    Foo foo = ...;\n    Any any = Any.pack(foo);\n    ...\n    if (any.is(Foo.class)) {\n      foo = any.unpack(Foo.class);\n    }\n    // or ...\n    if (any.isSameTypeAs(Foo.getDefaultInstance())) {\n      foo = any.unpack(Foo.getDefaultInstance());\n    }\n\n Example 3: Pack and unpack a message in Python.\n\n    foo = Foo(...)\n    any = Any()\n    any.Pack(foo)\n    ...\n    if any.Is(Foo.DESCRIPTOR):\n      any.Unpack(foo)\n      ...\n\n Example 4: Pack and unpack a message in Go\n\n     foo := \u0026pb.Foo{...}\n     any, err := anypb.New(foo)\n     if err != nil {\n       ...\n     }\n     ...\n     foo := \u0026pb.Foo{}\n     if err := any.UnmarshalTo(foo); err != nil {\n       ...\n     }\n\nThe pack methods provided by protobuf library will by default use\n'type.googleapis.com/full.type.name' as the type URL and the unpack\nmethods only use the fully qualified type name after the last '/'\nin the type URL, for example \"foo.bar.com/x/y.z\" will yield type\nname \"y.z\".\n\nJSON\n====\nThe JSON representation of an `Any` value uses the regular\nrepresentation of the deserialized, embedded message, with an\nadditional field `@type` which contains the type URL. Example:\n\n    package google.profile;\n    message Person {\n      string first_name = 1;\n      string last_name = 2;\n    }\n\n    {\n      \"@type\": \"type.googleapis.com/google.profile.Person\",\n      \"firstName\": \u003cstring\u003e,\n      \"lastName\": \u003cstring\u003e\n    }\n\nIf the embedded message type is well-known and has a custom JSON\nrepresentation, that representation will be embedded adding a field\n`value` which holds the custom JSON in addition to the `@type`\nfield. Example (for message [google.protobuf.Duration][]):\n\n    {\n      \"@type\": \"type.googleapis.com/google.protobuf.Duration\",\n      \"value\": \"1.212s\"\n    }"
-    },
-    "rpcStatus": {
+    "googlerpcStatus": {
       "type": "object",
       "properties": {
         "code": {
@@ -231,6 +623,17 @@
           }
         }
       }
+    },
+    "protobufAny": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string",
+          "description": "A URL/resource name that uniquely identifies the type of the serialized\nprotocol buffer message. This string must contain at least\none \"/\" character. The last segment of the URL's path must represent\nthe fully qualified name of the type (as in\n`path/google.protobuf.Duration`). The name should be in a canonical form\n(e.g., leading \".\" is not accepted).\n\nIn practice, teams usually precompile into the binary all types that they\nexpect it to use in the context of Any. However, for URLs which use the\nscheme `http`, `https`, or no scheme, one can optionally set up a type\nserver that maps type URLs to message definitions as follows:\n\n* If no scheme is provided, `https` is assumed.\n* An HTTP GET on the URL must yield a [google.protobuf.Type][]\n  value in binary format, or produce an error.\n* Applications are allowed to cache lookup results based on the\n  URL, or have them precompiled into a binary to avoid any\n  lookup. Therefore, binary compatibility needs to be preserved\n  on changes to types. (Use versioned type names to manage\n  breaking changes.)\n\nNote: this functionality is not currently available in the official\nprotobuf release, and it is not used for type URLs beginning with\ntype.googleapis.com. As of May 2023, there are no widely used type server\nimplementations and no plans to implement one.\n\nSchemes other than `http`, `https` (or the empty scheme) might be\nused with implementation specific semantics."
+        }
+      },
+      "additionalProperties": {},
+      "description": "`Any` contains an arbitrary serialized protocol buffer message along with a\nURL that describes the type of the serialized message.\n\nProtobuf library provides support to pack/unpack Any values in the form\nof utility functions or additional generated methods of the Any type.\n\nExample 1: Pack and unpack a message in C++.\n\n    Foo foo = ...;\n    Any any;\n    any.PackFrom(foo);\n    ...\n    if (any.UnpackTo(\u0026foo)) {\n      ...\n    }\n\nExample 2: Pack and unpack a message in Java.\n\n    Foo foo = ...;\n    Any any = Any.pack(foo);\n    ...\n    if (any.is(Foo.class)) {\n      foo = any.unpack(Foo.class);\n    }\n    // or ...\n    if (any.isSameTypeAs(Foo.getDefaultInstance())) {\n      foo = any.unpack(Foo.getDefaultInstance());\n    }\n\n Example 3: Pack and unpack a message in Python.\n\n    foo = Foo(...)\n    any = Any()\n    any.Pack(foo)\n    ...\n    if any.Is(Foo.DESCRIPTOR):\n      any.Unpack(foo)\n      ...\n\n Example 4: Pack and unpack a message in Go\n\n     foo := \u0026pb.Foo{...}\n     any, err := anypb.New(foo)\n     if err != nil {\n       ...\n     }\n     ...\n     foo := \u0026pb.Foo{}\n     if err := any.UnmarshalTo(foo); err != nil {\n       ...\n     }\n\nThe pack methods provided by protobuf library will by default use\n'type.googleapis.com/full.type.name' as the type URL and the unpack\nmethods only use the fully qualified type name after the last '/'\nin the type URL, for example \"foo.bar.com/x/y.z\" will yield type\nname \"y.z\".\n\nJSON\n====\nThe JSON representation of an `Any` value uses the regular\nrepresentation of the deserialized, embedded message, with an\nadditional field `@type` which contains the type URL. Example:\n\n    package google.profile;\n    message Person {\n      string first_name = 1;\n      string last_name = 2;\n    }\n\n    {\n      \"@type\": \"type.googleapis.com/google.profile.Person\",\n      \"firstName\": \u003cstring\u003e,\n      \"lastName\": \u003cstring\u003e\n    }\n\nIf the embedded message type is well-known and has a custom JSON\nrepresentation, that representation will be embedded adding a field\n`value` which holds the custom JSON in addition to the `@type`\nfield. Example (for message [google.protobuf.Duration][]):\n\n    {\n      \"@type\": \"type.googleapis.com/google.protobuf.Duration\",\n      \"value\": \"1.212s\"\n    }"
     },
     "typesBalloon": {
       "type": "object",
@@ -261,6 +664,20 @@
         }
       },
       "description": "CPUConfig represents CPU feature configuration for a microvm."
+    },
+    "typesHostNetworkOverride": {
+      "type": "object",
+      "properties": {
+        "guestDeviceName": {
+          "type": "string",
+          "description": "GuestDeviceName is the name of the network interface in the guest."
+        },
+        "hostDeviceName": {
+          "type": "string",
+          "description": "HostDeviceName is the name of the host device to use for the network interface."
+        }
+      },
+      "description": "HostNetworkOverride replaces the host device of a restored microvm's network interface."
     },
     "typesInitrd": {
       "type": "object",
@@ -301,6 +718,16 @@
       },
       "description": "Kernel represents the configuration for a kernel."
     },
+    "typesMemoryMode": {
+      "type": "string",
+      "enum": [
+        "MEMORY_MODE_UNSPECIFIED",
+        "FILE",
+        "COPY"
+      ],
+      "default": "MEMORY_MODE_UNSPECIFIED",
+      "description": "MemoryMode selects how the guest memory of a microvm is restored from a snapshot.\n\n - MEMORY_MODE_UNSPECIFIED: MEMORY_MODE_UNSPECIFIED uses the default of the provider: FILE for Firecracker and\nCOPY for Cloud Hypervisor.\n - FILE: FILE maps the snapshot memory file into the guest.\n - COPY: COPY copies the snapshot memory file into the guest memory."
+    },
     "typesMicroVM": {
       "type": "object",
       "properties": {
@@ -318,6 +745,42 @@
         }
       },
       "description": "MicroVM represents a microvm machine that is created via a provider."
+    },
+    "typesMicroVMCondition": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "Type is the condition type, for example VMMRunning or GuestAgentReady."
+        },
+        "status": {
+          "$ref": "#/definitions/typesMicroVMConditionStatus",
+          "description": "Status is the status of the condition."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Reason is a machine-readable reason for the status."
+        },
+        "message": {
+          "type": "string",
+          "description": "Message is a human-readable detail."
+        },
+        "lastTransition": {
+          "type": "string",
+          "format": "date-time",
+          "description": "LastTransition is when the status last changed."
+        }
+      },
+      "description": "MicroVMCondition is one observed fact about a microvm."
+    },
+    "typesMicroVMConditionStatus": {
+      "type": "string",
+      "enum": [
+        "UNKNOWN",
+        "TRUE",
+        "FALSE"
+      ],
+      "default": "UNKNOWN"
     },
     "typesMicroVMSpec": {
       "type": "object",
@@ -457,6 +920,14 @@
         "vsockPath": {
           "type": "string",
           "description": "VsockPath is the host unix-domain socket path for the guest-agent vsock device.\nEmpty unless allow_guest_agent is set on the spec. Use with the vsock-connect host helper."
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/typesMicroVMCondition"
+          },
+          "description": "Conditions are observed facts about the microvm, for example VMMRunning\nand GuestAgentReady."
         }
       },
       "description": "MicroVMStatus contains the runtime status of the microvm."
@@ -474,6 +945,20 @@
         }
       },
       "description": "Mount represents a volume mount point."
+    },
+    "typesNamedRef": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Name is the name of the resource."
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Namespace is the namespace of the resource."
+        }
+      },
+      "description": "NamedRef references a resource by its name and namespace."
     },
     "typesNetworkInterface": {
       "type": "object",
@@ -527,6 +1012,72 @@
         }
       },
       "description": "NetworkOverrides represents override values for a network interface."
+    },
+    "typesSnapshotRef": {
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "UID is the unique identifier of the snapshot."
+        },
+        "named": {
+          "$ref": "#/definitions/typesNamedRef",
+          "description": "Named references the snapshot by its name and namespace."
+        }
+      },
+      "description": "SnapshotRef references a snapshot by its UID, or by its name and namespace."
+    },
+    "typesSnapshotSource": {
+      "type": "object",
+      "properties": {
+        "snapshot": {
+          "$ref": "#/definitions/typesSnapshotRef",
+          "description": "Snapshot is the snapshot to restore from."
+        },
+        "name": {
+          "type": "string",
+          "description": "Name is the name of the restored microvm. It is required."
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Namespace is the namespace of the restored microvm. It defaults to the namespace of\nthe source microvm."
+        },
+        "uid": {
+          "type": "string",
+          "description": "UID is the unique identifier of the restored microvm. If it is not set, one is generated."
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Labels are the labels of the restored microvm. If empty, the labels of the source\nmicrovm are used."
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Metadata is the metadata of the restored microvm. If empty, the metadata of the source\nmicrovm is used."
+        },
+        "networkOverrides": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/typesHostNetworkOverride"
+          },
+          "description": "NetworkOverrides replace the host devices of the restored microvm's network interfaces."
+        },
+        "memoryMode": {
+          "$ref": "#/definitions/typesMemoryMode",
+          "description": "MemoryMode selects how the guest memory is restored."
+        },
+        "force": {
+          "type": "boolean",
+          "description": "Force skips the compatibility checks that can be skipped. The checks for the VMM type,\nCPU architecture and guest-visible CPU configuration are never skipped."
+        }
+      },
+      "description": "SnapshotSource is the source of a microvm that is restored from a snapshot."
     },
     "typesStaticAddress": {
       "type": "object",

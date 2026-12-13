@@ -9,6 +9,18 @@ const (
 	CreatedState  = "created"
 	FailedState   = "failed"
 	DeletingState = "deleting"
+	// PausedState is a created microvm whose vCPUs a client paused.
+	PausedState = "paused"
+)
+
+// PowerState is the power state that a client wants for a microvm.
+type PowerState string
+
+const (
+	// PowerStateRunning is a microvm whose vCPUs run. An empty power state means running.
+	PowerStateRunning PowerState = "running"
+	// PowerStatePaused is a microvm whose vCPUs are paused.
+	PowerStatePaused PowerState = "paused"
 )
 
 // MicroVM represents a microvm machine that is created via a provider.
@@ -54,12 +66,18 @@ type MicroVMSpec struct {
 	CPUConfig *CPUConfig `json:"cpu_config,omitempty" validate:"omitempty"`
 	// Balloon, when set, attaches a memory balloon device to the machine.
 	Balloon *Balloon `json:"balloon,omitempty"`
+	// SnapshotSource is the snapshot the microvm is restored from. It is only used when
+	// the microvm is first created.
+	SnapshotSource *SnapshotSource `json:"snapshot_source,omitempty"`
 	// CreatedAt indicates the time the microvm was created at.
 	CreatedAt int64 `json:"created_at" validate:"omitempty,datetimeInPast"`
 	// UpdatedAt indicates the time the microvm was last updated.
 	UpdatedAt int64 `json:"updated_at" validate:"omitempty,datetimeInPast"`
 	// DeletedAt indicates the time the microvm was marked as deleted.
 	DeletedAt int64 `json:"deleted_at" validate:"omitempty,datetimeInPast"`
+	// PowerState is the power state the client wants. PauseMicroVM and ResumeMicroVM set
+	// it, and the reconciler keeps the VMM in it. An empty value means running.
+	PowerState PowerState `json:"power_state,omitempty"`
 }
 
 // CPUConfig represents CPU feature configuration for a microvm.
@@ -101,6 +119,8 @@ type MicroVMStatus struct {
 	// VSockPath is the host unix-domain socket path for the guest-agent vsock device.
 	// Empty unless the spec has AllowGuestAgent set.
 	VSockPath string `json:"vsock_path"`
+	// Conditions are observed facts about the microvm.
+	Conditions Conditions `json:"conditions"`
 }
 
 type Initrd struct {
@@ -115,3 +135,8 @@ type ContainerImage string
 
 // ListMicroVMQuery is a key-value map to query microvms.
 type ListMicroVMQuery map[string]string
+
+// WantsPaused reports whether the client wants the microvm paused.
+func (s *MicroVMSpec) WantsPaused() bool {
+	return s.PowerState == PowerStatePaused
+}

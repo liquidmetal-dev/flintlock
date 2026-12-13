@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,4 +161,61 @@ func makeReadableDirectories(dir string) error {
 	}
 
 	return nil
+}
+
+// SaveSnapshotFiles copies the JSON files under the directory of a snapshot to
+// another directory, keeping their paths relative to the snapshot directory,
+// and returns the relative paths of the ones which it has saved.
+// The memory, the VMM state and the disk of a snapshot are large, and are not
+// saved. A snapshot which is gone has nothing to save, which is not an error.
+func SaveSnapshotFiles(snapshotDir, destDir string) ([]string, error) {
+	saved := []string{}
+
+	if _, err := os.Stat(snapshotDir); err != nil {
+		if os.IsNotExist(err) {
+			return saved, nil
+		}
+
+		return saved, fmt.Errorf("reading the snapshot directory: %w", err)
+	}
+
+	var failed []error
+
+	err := filepath.WalkDir(snapshotDir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+
+			failed = append(failed, err)
+
+			return nil
+		}
+
+		if !entry.Type().IsRegular() || filepath.Ext(entry.Name()) != snapshotArtefactExt {
+			return nil
+		}
+
+		rel, err := filepath.Rel(snapshotDir, path)
+		if err != nil {
+			failed = append(failed, err)
+
+			return nil
+		}
+
+		if err := copyFile(path, filepath.Join(destDir, filepath.Dir(rel)), filepath.Base(rel)); err != nil {
+			failed = append(failed, err)
+
+			return nil
+		}
+
+		saved = append(saved, rel)
+
+		return nil
+	})
+	if err != nil {
+		failed = append(failed, fmt.Errorf("reading the snapshot directory: %w", err))
+	}
+
+	return saved, errors.Join(failed...)
 }
