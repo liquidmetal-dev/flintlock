@@ -13,6 +13,7 @@ fi
 SPECS=(
   "specs/lifecycle/microvm_snapshot_lifecycle.qnt"
   "specs/overlay/overlay_gc.qnt"
+  "specs/snapshot_store/local_store.qnt"
 )
 
 GENERATE_TRACES=false
