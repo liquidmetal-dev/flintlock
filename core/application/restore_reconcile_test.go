@@ -363,3 +363,81 @@ func TestApp_ReconcileMicroVM_RestoredMicroVMColdBoots(t *testing.T) {
 	Expect(saved.Status.State).To(Equal(models.MicroVMState(models.CreatedState)))
 	Expect(saved.Spec.SnapshotSource.Restored).To(BeTrue())
 }
+
+func TestApp_ReconcileMicroVM_FailedRestoreCancelledContext(t *testing.T) {
+	RegisterTestingT(t)
+
+	app, mocks := newReconcileTestApp(t)
+	vm := pendingRestoreVM()
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	mocks.expectGet(vm)
+	mocks.expectNetworkCreate(2)
+	mocks.expectVolumeRestore(vm, nil)
+	mocks.snapshots.EXPECT().AddRef(gomock.Any(), testSnapshotUID, testUID).Return(nil)
+	mocks.expectProviderRestore(vm, nil)
+	mocks.agent.EXPECT().Ping(gomock.Any(), reconcileVSock).DoAndReturn(
+		func(_ context.Context, _ string) error {
+			cancel()
+
+			return context.Canceled
+		})
+
+	assertLiveBounded := func(callCtx context.Context, label string) {
+		Expect(callCtx.Err()).NotTo(HaveOccurred(), "%s should receive a live context", label)
+		_, ok := callCtx.Deadline()
+		Expect(ok).To(BeTrue(), "%s should receive a bounded context", label)
+	}
+
+	mocks.provider.EXPECT().Delete(gomock.Any(), vm.ID.String()).DoAndReturn(
+		func(callCtx context.Context, _ string) error {
+			assertLiveBounded(callCtx, "provider.Delete")
+			mocks.host.vmm = ports.MicroVMStatePending
+
+			return nil
+		})
+	mocks.network.EXPECT().IfaceDelete(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(callCtx context.Context, in ports.DeleteIfaceInput) error {
+			assertLiveBounded(callCtx, "network.IfaceDelete")
+			delete(mocks.host.ifaces, in.DeviceName)
+
+			return nil
+		}).Times(2)
+	mocks.volumes.EXPECT().
+		Release(gomock.Any(), ports.VolumeRef{VMID: vm.ID, VolumeID: "root"}).
+		DoAndReturn(func(callCtx context.Context, _ ports.VolumeRef) error {
+			assertLiveBounded(callCtx, "volumes.Release")
+
+			return nil
+		})
+	mocks.snapshots.EXPECT().ReleaseRef(gomock.Any(), testSnapshotUID, testUID).DoAndReturn(
+		func(callCtx context.Context, _, _ string) error {
+			assertLiveBounded(callCtx, "snapshots.ReleaseRef")
+
+			return nil
+		})
+
+	var saved *models.MicroVM
+	mocks.repo.EXPECT().Save(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(callCtx context.Context, mvm *models.MicroVM) (*models.MicroVM, error) {
+			assertLiveBounded(callCtx, "repo.Save")
+			saved = mvm
+
+			return mvm, nil
+		})
+
+	Expect(app.ReconcileMicroVM(ctx, vm.ID)).To(Succeed())
+	Expect(saved).NotTo(BeNil())
+	Expect(saved.Status.State).To(Equal(models.MicroVMState(models.FailedState)))
+	Expect(mocks.host.vmm).To(Equal(ports.MicroVMStatePending))
+	Expect(mocks.host.ifaces).To(BeEmpty())
+
+	exists, err := afero.DirExists(mocks.fs, mocks.vmDir(vm))
+	Expect(err).NotTo(HaveOccurred())
+	Expect(exists).To(BeFalse())
+
+	// A failed restore is not retried.
+	mocks.expectGet(saved)
+	Expect(app.ReconcileMicroVM(context.Background(), vm.ID)).To(Succeed())
+}
