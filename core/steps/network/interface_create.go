@@ -19,18 +19,33 @@ func NewNetworkInterface(vmid *models.VMID,
 	status *models.NetworkInterfaceStatus,
 	svc ports.NetworkService,
 ) planner.Procedure {
+	return NewNetworkInterfaceWithName(vmid, iface, status, "", svc)
+}
+
+// NewNetworkInterfaceWithName creates a step that ensures the host network
+// interface exists. When requestedHostDeviceName is set and status has no host
+// device name yet, the step creates a new device with that exact name and
+// fails if a device with that name already exists on the host.
+func NewNetworkInterfaceWithName(vmid *models.VMID,
+	iface *models.NetworkInterface,
+	status *models.NetworkInterfaceStatus,
+	requestedHostDeviceName string,
+	svc ports.NetworkService,
+) planner.Procedure {
 	return &createInterface{
-		vmid:   vmid,
-		iface:  iface,
-		svc:    svc,
-		status: status,
+		vmid:                    vmid,
+		iface:                   iface,
+		status:                  status,
+		requestedHostDeviceName: requestedHostDeviceName,
+		svc:                     svc,
 	}
 }
 
 type createInterface struct {
-	vmid   *models.VMID
-	iface  *models.NetworkInterface
-	status *models.NetworkInterfaceStatus
+	vmid                    *models.VMID
+	iface                   *models.NetworkInterface
+	status                  *models.NetworkInterfaceStatus
+	requestedHostDeviceName string
 
 	svc ports.NetworkService
 }
@@ -77,16 +92,22 @@ func (s *createInterface) Do(ctx context.Context) ([]planner.Procedure, error) {
 		return nil, errors.ErrMissingStatusInfo
 	}
 
-	if s.status.HostDeviceName == "" {
-		ifaceName, err := network.NewIfaceName(s.iface.Type)
-		if err != nil {
-			return nil, fmt.Errorf("creating network interface name: %w", err)
-		}
-
-		s.status.HostDeviceName = ifaceName
-	}
-
 	deviceName := s.status.HostDeviceName
+	creatingRequested := false
+
+	if deviceName == "" {
+		if s.requestedHostDeviceName != "" {
+			deviceName = s.requestedHostDeviceName
+			creatingRequested = true
+		} else {
+			ifaceName, err := network.NewIfaceName(s.iface.Type)
+			if err != nil {
+				return nil, fmt.Errorf("creating network interface name: %w", err)
+			}
+
+			deviceName = ifaceName
+		}
+	}
 
 	exists, err := s.svc.IfaceExists(ctx, deviceName)
 	if err != nil {
@@ -94,6 +115,10 @@ func (s *createInterface) Do(ctx context.Context) ([]planner.Procedure, error) {
 	}
 
 	if exists {
+		if creatingRequested {
+			return nil, fmt.Errorf("host network interface %q already exists", deviceName)
+		}
+
 		details, detailsErr := s.svc.IfaceDetails(ctx, deviceName)
 		if detailsErr != nil {
 			return nil, fmt.Errorf("getting interface details: %w", detailsErr)

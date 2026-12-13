@@ -160,6 +160,47 @@ func TestMicroVMCreateOrUpdatePlan_restore(t *testing.T) {
 	Expect(cond.Status).To(Equal(models.ConditionTrue))
 }
 
+func TestMicroVMCreateOrUpdatePlan_restoreNetworkOverride(t *testing.T) {
+	RegisterTestingT(t)
+
+	vm := restoreTestSpec(models.MemoryModeCopy)
+	vm.Spec.SnapshotSource.NetworkOverrides = []models.HostNetworkOverride{
+		{GuestDeviceName: "eth1", HostDeviceName: "tapclone1"},
+	}
+
+	plan, ctx, mList := newRestorePlan(t, vm)
+
+	vmmState := ports.MicroVMStatePending
+	expectVMMState(mList, &vmmState)
+
+	var createdDevices []string
+
+	mList.NetworkService.EXPECT().IfaceExists(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
+	mList.NetworkService.EXPECT().IfaceCreate(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, in ports.IfaceCreateInput) (*ports.IfaceDetails, error) {
+			createdDevices = append(createdDevices, in.DeviceName)
+
+			return &ports.IfaceDetails{DeviceName: in.DeviceName}, nil
+		}).Times(2)
+	mList.VolumeService.EXPECT().Restore(gomock.Any(), gomock.Any()).Return(testOverlayMounts(), nil)
+	mList.MicroVMService.EXPECT().Restore(gomock.Any(), vm, testSnapshotDir, gomock.Any()).DoAndReturn(
+		func(_ context.Context, vm *models.MicroVM, _ string, _ ports.RestoreInput) error {
+			vmmState = ports.MicroVMStateRunning
+			vm.Status.VSockPath = testVSockPath
+
+			return nil
+		})
+	mList.GuestAgent.EXPECT().Ping(gomock.Any(), testVSockPath).Return(nil)
+	mList.EventService.EXPECT().Publish(gomock.Any(), defaults.TopicMicroVMEvents, gomock.Any()).Return(nil)
+
+	steps, err := plan.Create(ctx)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(runSteps(ctx, steps)).To(Succeed())
+
+	Expect(createdDevices).To(ContainElement("tapclone1"))
+	Expect(vm.Status.NetworkInterfaces["eth1"].HostDeviceName).To(Equal("tapclone1"))
+}
+
 func TestMicroVMCreateOrUpdatePlan_restoreCopyTakesNoRef(t *testing.T) {
 	RegisterTestingT(t)
 

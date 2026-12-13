@@ -40,6 +40,7 @@ type restoreMocks struct {
 	events    *mock.MockEventService
 	ids       *mock.MockIDService
 	hostInfo  *mock.MockHostInfoService
+	network   *mock.MockNetworkService
 	fc        *mock.MockMicroVMService
 	ch        *mock.MockMicroVMService
 	fs        afero.Fs
@@ -56,6 +57,7 @@ func newRestoreTestApp(t *testing.T) (application.App, restoreMocks) {
 		events:    mock.NewMockEventService(mockCtrl),
 		ids:       mock.NewMockIDService(mockCtrl),
 		hostInfo:  mock.NewMockHostInfoService(mockCtrl),
+		network:   mock.NewMockNetworkService(mockCtrl),
 		fc:        mock.NewMockMicroVMService(mockCtrl),
 		ch:        mock.NewMockMicroVMService(mockCtrl),
 		fs:        afero.NewMemMapFs(),
@@ -71,6 +73,7 @@ func newRestoreTestApp(t *testing.T) (application.App, restoreMocks) {
 		EventService:      mocks.events,
 		IdentifierService: mocks.ids,
 		HostInfoService:   mocks.hostInfo,
+		NetworkService:    mocks.network,
 		FileSystem:        mocks.fs,
 		Clock:             func() time.Time { return snapshotTestTime },
 	})
@@ -224,6 +227,8 @@ func TestApp_CreateMicroVM_Restore(t *testing.T) {
 		mocks.repo.EXPECT().
 			Get(gomock.Any(), ports.RepositoryGetOptions{UID: restoreNewUID}).
 			Return(nil, nil),
+		mocks.network.EXPECT().IfaceExists(gomock.Any(), "tapclone1").Return(false, nil),
+		mocks.repo.EXPECT().GetAll(gomock.Any(), models.ListMicroVMQuery{}).Return(nil, nil),
 		mocks.snapshots.EXPECT().NextGeneration(gomock.Any(), testSnapshotUID).Return(3, nil),
 		mocks.repo.EXPECT().Save(gomock.Any(), gomock.Any()).DoAndReturn(
 			func(_ context.Context, vm *models.MicroVM) (*models.MicroVM, error) {
@@ -274,9 +279,8 @@ func TestApp_CreateMicroVM_Restore(t *testing.T) {
 		Generation:       3,
 	}))
 
-	// The override names the host device of eth1. eth0 gets a generated one.
-	Expect(saved.Status.NetworkInterfaces).To(HaveLen(1))
-	Expect(saved.Status.NetworkInterfaces["eth1"].HostDeviceName).To(Equal("tapclone1"))
+	// Status.NetworkInterfaces stays empty until the network step creates and owns each device.
+	Expect(saved.Status.NetworkInterfaces).To(BeEmpty())
 }
 
 func TestApp_CreateMicroVM_RestoreOverrides(t *testing.T) {
@@ -452,6 +456,27 @@ func TestApp_CreateMicroVM_RestoreRejections(t *testing.T) {
 				}
 			},
 			expectErr: "more than one network override for eth1",
+			invalid:   true,
+		},
+		{
+			name: "two network overrides with the same host device",
+			source: func(s *models.SnapshotSource) {
+				s.NetworkOverrides = []models.HostNetworkOverride{
+					{GuestDeviceName: "eth0", HostDeviceName: "tap1"},
+					{GuestDeviceName: "eth1", HostDeviceName: "tap1"},
+				}
+			},
+			expectErr: "more than one network override uses host device tap1",
+			invalid:   true,
+		},
+		{
+			name: "network override with invalid host device name",
+			source: func(s *models.SnapshotSource) {
+				s.NetworkOverrides = []models.HostNetworkOverride{
+					{GuestDeviceName: "eth1", HostDeviceName: "tap/bad"},
+				}
+			},
+			expectErr: "valid Linux network interface name",
 			invalid:   true,
 		},
 		{
@@ -776,4 +801,83 @@ func TestApp_CreateMicroVM_RestoreRejectsDuplicateUIDAcrossNames(t *testing.T) {
 	Expect(err).To(HaveOccurred())
 	Expect(coreerrs.IsSpecAlreadyExists(err)).To(BeTrue(), err.Error())
 	Expect(err.Error()).To(ContainSubstring("shared-uid"))
+}
+
+func TestApp_CreateMicroVM_RestoreRejectsCollidingNetworkOverride(t *testing.T) {
+	otherID, err := models.NewVMID("other", "ns1", "other-uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	testCases := []struct {
+		name      string
+		setup     func(m restoreMocks)
+		expectErr string
+	}{
+		{
+			name: "device already exists on host",
+			setup: func(m restoreMocks) {
+				m.network.EXPECT().IfaceExists(gomock.Any(), "br0").Return(true, nil)
+			},
+			expectErr: `host network device "br0" already exists`,
+		},
+		{
+			name: "device already assigned in another microvm status",
+			setup: func(m restoreMocks) {
+				m.network.EXPECT().IfaceExists(gomock.Any(), "br0").Return(false, nil)
+				m.repo.EXPECT().GetAll(gomock.Any(), models.ListMicroVMQuery{}).Return([]*models.MicroVM{{
+					ID: *otherID,
+					Status: models.MicroVMStatus{
+						NetworkInterfaces: models.NetworkInterfaceStatuses{
+							"eth0": {HostDeviceName: "br0"},
+						},
+					},
+				}}, nil)
+			},
+			expectErr: `host network device "br0" is already assigned to microvm other-uid`,
+		},
+		{
+			name: "device already claimed by another pending restore",
+			setup: func(m restoreMocks) {
+				m.network.EXPECT().IfaceExists(gomock.Any(), "br0").Return(false, nil)
+				m.repo.EXPECT().GetAll(gomock.Any(), models.ListMicroVMQuery{}).Return([]*models.MicroVM{{
+					ID: *otherID,
+					Spec: models.MicroVMSpec{
+						SnapshotSource: &models.SnapshotSource{
+							NetworkOverrides: []models.HostNetworkOverride{
+								{GuestDeviceName: "eth1", HostDeviceName: "br0"},
+							},
+						},
+					},
+				}}, nil)
+			},
+			expectErr: `host network device "br0" is already assigned to microvm other-uid`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			RegisterTestingT(t)
+
+			app, mocks := newRestoreTestApp(t)
+			desc := restoreDescriptor(models.VMMTypeFirecracker)
+			writeSnapshotFiles(t, mocks.fs, desc, restoreSourceSpec(models.VMMTypeFirecracker))
+
+			source := defaultSnapshotSource()
+			source.NetworkOverrides = []models.HostNetworkOverride{
+				{GuestDeviceName: "eth1", HostDeviceName: "br0"},
+			}
+
+			expectRestoreLookups(mocks, readySnapshot(), restoreFacts(desc), models.VMMTypeFirecracker)
+			mocks.fc.EXPECT().Capabilities().Return(restoreCapabilities).AnyTimes()
+			mocks.ids.EXPECT().GenerateRandom().Return(restoreNewUID, nil)
+			mocks.repo.EXPECT().Get(gomock.Any(), ports.RepositoryGetOptions{UID: restoreNewUID}).Return(nil, nil)
+			tc.setup(mocks)
+
+			_, err := app.CreateMicroVM(context.Background(), restoreRequest(source))
+			Expect(err).To(HaveOccurred())
+			Expect(coreerrs.IsFailedPrecondition(err)).To(BeTrue(), err.Error())
+			Expect(err.Error()).To(ContainSubstring(tc.expectErr))
+		})
+	}
 }
