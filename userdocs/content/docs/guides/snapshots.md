@@ -1,5 +1,5 @@
 ---
-weight: 8
+weight: 9
 title: Snapshots and clones
 ---
 
@@ -20,16 +20,18 @@ A microVM can be snapshotted when all of these are true:
 - Its provider advertises the `snapshot` capability.
 - Its root volume is an [`OVERLAY` volume](volumes.md#overlay-root).
 - It has no additional volumes, no virtiofs volumes and no `FULL` volumes.
-- It has `allow_guest_agent` set, and the guest agent is ready.
+- It has `allow_guest_agent` set, and the guest agent is ready. Restoring
+  requires [guest-agent](https://github.com/liquidmetal-dev/guest-agent) v0.5.0
+  or newer so the agent recovers cleanly after the vsock device resets.
 - No other snapshot of the microVM is in progress.
 
 `CreateSnapshot` fails with `FAILED_PRECONDITION` when a rule is not met. The
 error gives the reason.
 
-A snapshot of a microVM with a macvtap interface can be restored only once.
-The macvtap device is bound to the MAC address of the guest, so two restored
-microVMs would share it. Firecracker has no macvtap support, so this applies to
-Cloud Hypervisor.
+Only `TAP` network interfaces can be restored in this version. Firecracker has
+no macvtap support, and Cloud Hypervisor cannot restore a macvtap interface
+because macvtap devices are passed as open file descriptors that its `--restore`
+command line does not accept.
 
 ## Take a snapshot
 
@@ -61,7 +63,14 @@ The API has other phases, such as `PACKAGING` and `PUSHING`, for a later
 version. This version does not use them.
 
 During the capture the source microVM is paused. It resumes when its memory
-and disk are written, and it keeps running after the snapshot.
+and disk are written, and it keeps running after the snapshot. The `after`
+field defaults to `RESUME`; `STOP` is not supported yet and returns
+`FAILED_PRECONDITION`.
+
+If `flintlockd` restarts while a snapshot is `PENDING` or `CAPTURING`, it
+resumes any source microVM left paused by the capture (unless the client
+explicitly paused it), marks the snapshot `FAILED`, and removes partial
+snapshot files.
 
 Get a snapshot by name and namespace, or by uid. grpcurl leaves out fields
 with a zero value, and `PENDING` is the zero value of the phase. Use
@@ -137,8 +146,9 @@ source, with the changes that `snapshot_source` allows:
 | `memory_mode`       | Optional. `FILE` on Firecracker and `COPY` on Cloud Hypervisor. These are the defaults, and each provider supports only its own. |
 | `force`             | Optional. Skips some of the compatibility checks. See [Compatibility](#compatibility).  |
 
-The vCPUs, the memory, the kernel, the initrd, the volumes and the network
-interfaces always come from the source. A restore request cannot change them.
+The vCPUs, the memory, the CPU config, the balloon, the kernel, the initrd, the
+volumes and the network interfaces always come from the source. A restore
+request cannot change them.
 
 In `FILE` mode, the new microVM maps the memory file of the snapshot, and the
 host loads its pages when the guest uses them. In `COPY` mode, the VMM reads
@@ -149,8 +159,15 @@ restored microVM do not change the snapshot, the source or another restored
 microVM. The read-only base of the overlay root is shared.
 
 The new microVM is `CREATED` when its VMM runs and its guest agent is ready.
-From then on it is an ordinary microVM. If its VMM stops, flintlock boots it
-again from its own disk, not from the snapshot.
+A restore does not pull or mount kernel or initrd images while the VMM is
+running. From then on it is an ordinary microVM: if its VMM later stops (for
+example after a host reboot), flintlock pulls and mounts the kernel and initrd
+and boots it again from its own disk, not from the snapshot.
+
+Unlike a cold-boot create, a failed restore is not retried. Flintlock cleans up
+what the restore created (the VMM, host network devices, root disk, snapshot
+reference and directories) and leaves the microVM in `FAILED` state until it is
+deleted.
 
 The base of the snapshot must still be on the host. The snapshot keeps it
 from being removed. If it is missing, the restore fails.
@@ -167,7 +184,11 @@ The guest continues from the point of the snapshot:
 - Open TCP connections usually break. The peers have timed out, or they do
   not expect the restored guest.
 - On Firecracker, flintlock puts the MMDS metadata again before the guest
-  resumes, so the guest reads the metadata of the new microVM.
+  resumes, so the guest can read the metadata of the new microVM from MMDS.
+- On Cloud Hypervisor, flintlock rebuilds the cloud-init disk image with the
+  metadata of the new microVM. Because cloud-init already ran at boot, a
+  restored guest must re-read the cloud-init drive if it needs the updated
+  metadata.
 
 Flintlock adds three keys to the metadata of a restored microVM:
 
@@ -197,7 +218,8 @@ Do one or more of these to make clones safe:
   generator. This needs Linux 5.18 or later on x86_64. The 6.1 kernels of
   [mikrolite-images](https://github.com/liquidmetal-dev/mikrolite-images) have it.
   On arm64, Firecracker needs a 6.1 kernel with the DeviceTree binding that
-  was added in Linux 6.10.
+  was added in Linux 6.10. On Cloud Hypervisor (or on older kernels without
+  VMGenID), reseed the guest RNG and rotate secrets explicitly on restore.
 - Read the restore keys in the guest. When `flintlock.restore.uid` changes,
   make new secrets and a new machine ID, and set a new hostname and new
   addresses.
