@@ -17,6 +17,14 @@ import (
 func (a *app) ReconcileSnapshot(ctx context.Context, uid string) error {
 	logger := log.GetLogger(ctx).WithField("action", "reconcile").WithField("snapshot", uid)
 
+	if !a.snapshotLocks.TryLock(uid) {
+		logger.Debug("snapshot is already being reconciled, skipping")
+
+		return nil
+	}
+
+	defer a.snapshotLocks.Unlock(uid)
+
 	snapshot, err := a.ports.SnapshotRepo.Get(ctx, models.SnapshotRef{UID: uid})
 	if err != nil {
 		if coreerrs.IsSnapshotNotFound(err) {
