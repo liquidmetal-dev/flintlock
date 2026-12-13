@@ -2,17 +2,24 @@ package validation
 
 import (
 	"errors"
+	"regexp"
 
 	mvmv1 "github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	snapv1 "github.com/liquidmetal-dev/flintlock/api/services/snapshot/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/api/types"
+	"github.com/liquidmetal-dev/flintlock/core/models"
 )
 
 var (
+	microvmUIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
 	ErrCreateRequestRequired       = errors.New("create microvm request is required")
 	ErrMicroVMOrSnapshotSource     = errors.New("exactly one of microvm and snapshot_source is required")
 	ErrSnapshotSourceNameRequired  = errors.New("snapshot_source.name is required")
 	ErrSnapshotSourceRefRequired   = errors.New("snapshot_source.snapshot is required")
+	ErrSnapshotSourceUIDInvalid = errors.New(
+		"snapshot_source.uid must be 1 to 26 alphanumeric, hyphen or underscore characters starting with an alphanumeric",
+	)
 	ErrSnapshotRefInvalid          = errors.New("snapshot reference needs a uid, or a name and a namespace")
 	ErrSnapshotMemoryModeUnknown   = errors.New("snapshot_source.memory_mode is not a known memory mode")
 	ErrSnapshotNetworkOverrideName = errors.New("snapshot_source.network_overrides need a guest and a host device name")
@@ -21,6 +28,16 @@ var (
 	ErrSnapshotNameEmpty           = errors.New("name must not be empty when it is set")
 	ErrSnapshotAfterUnknown        = errors.New("after is not a known value")
 )
+
+// ValidateMicroVMUID checks that a caller-supplied microvm UID is a bounded,
+// safe single path component that keeps unix socket paths within MaxUnixSocketPathLength.
+func ValidateMicroVMUID(uid string) error {
+	if uid == "" || len(uid) > models.UIDLength || !microvmUIDPattern.MatchString(uid) {
+		return ErrSnapshotSourceUIDInvalid
+	}
+
+	return nil
+}
 
 // ValidateCreateMicroVMRequest checks that a create request has either a microvm spec or a
 // snapshot source, and that a snapshot source is complete. The microvm spec itself is
@@ -55,6 +72,12 @@ func validateSnapshotSource(source *types.SnapshotSource) error {
 
 	if err := ValidateSnapshotRef(source.GetSnapshot()); err != nil {
 		return err
+	}
+
+	if source.GetUid() != "" {
+		if err := ValidateMicroVMUID(source.GetUid()); err != nil {
+			return err
+		}
 	}
 
 	if _, ok := types.MemoryMode_name[int32(source.GetMemoryMode())]; !ok {

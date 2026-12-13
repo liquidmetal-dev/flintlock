@@ -1,6 +1,7 @@
 package validation
 
 import (
+	"strings"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -8,6 +9,7 @@ import (
 	mvmv1 "github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	snapv1 "github.com/liquidmetal-dev/flintlock/api/services/snapshot/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/api/types"
+	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/pkg/ptr"
 )
 
@@ -102,6 +104,45 @@ func TestValidateCreateMicroVMRequest(t *testing.T) {
 				return &mvmv1.CreateMicroVMRequest{SnapshotSource: source}
 			}(),
 			wantErr: ErrSnapshotNetworkOverrideName,
+		},
+		{
+			name: "valid caller-supplied uid",
+			req: func() *mvmv1.CreateMicroVMRequest {
+				source := validSnapshotSource()
+				source.Uid = ptr.String("given-uid_1")
+
+				return &mvmv1.CreateMicroVMRequest{SnapshotSource: source}
+			}(),
+		},
+		{
+			name: "path traversal uid",
+			req: func() *mvmv1.CreateMicroVMRequest {
+				source := validSnapshotSource()
+				source.Uid = ptr.String("..")
+
+				return &mvmv1.CreateMicroVMRequest{SnapshotSource: source}
+			}(),
+			wantErr: ErrSnapshotSourceUIDInvalid,
+		},
+		{
+			name: "uid with slash",
+			req: func() *mvmv1.CreateMicroVMRequest {
+				source := validSnapshotSource()
+				source.Uid = ptr.String("a/b")
+
+				return &mvmv1.CreateMicroVMRequest{SnapshotSource: source}
+			}(),
+			wantErr: ErrSnapshotSourceUIDInvalid,
+		},
+		{
+			name: "uid too long",
+			req: func() *mvmv1.CreateMicroVMRequest {
+				source := validSnapshotSource()
+				source.Uid = ptr.String(strings.Repeat("a", models.UIDLength+1))
+
+				return &mvmv1.CreateMicroVMRequest{SnapshotSource: source}
+			}(),
+			wantErr: ErrSnapshotSourceUIDInvalid,
 		},
 	}
 
@@ -202,6 +243,42 @@ func TestValidateCreateSnapshotRequest(t *testing.T) {
 				Expect(err).NotTo(HaveOccurred())
 			} else {
 				Expect(err).To(MatchError(tc.wantErr))
+			}
+		})
+	}
+}
+
+func TestValidateMicroVMUID(t *testing.T) {
+	tt := []struct {
+		name  string
+		uid   string
+		valid bool
+	}{
+		{name: "ulid", uid: "01HRESTOREDUID000000000000", valid: true},
+		{name: "custom hyphen underscore", uid: "given-uid_1", valid: true},
+		{name: "single char", uid: "a", valid: true},
+		{name: "empty", uid: "", valid: false},
+		{name: "dot", uid: ".", valid: false},
+		{name: "dotdot", uid: "..", valid: false},
+		{name: "leading dot", uid: ".hidden", valid: false},
+		{name: "leading hyphen", uid: "-uid", valid: false},
+		{name: "slash", uid: "foo/bar", valid: false},
+		{name: "backslash", uid: `foo\bar`, valid: false},
+		{name: "traversal", uid: "../etc", valid: false},
+		{name: "whitespace", uid: "foo bar", valid: false},
+		{name: "nul byte", uid: "foo\x00bar", valid: false},
+		{name: "too long", uid: strings.Repeat("a", models.UIDLength+1), valid: false},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			RegisterTestingT(t)
+
+			err := ValidateMicroVMUID(tc.uid)
+			if tc.valid {
+				Expect(err).NotTo(HaveOccurred())
+			} else {
+				Expect(err).To(MatchError(ErrSnapshotSourceUIDInvalid))
 			}
 		})
 	}

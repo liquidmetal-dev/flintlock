@@ -91,6 +91,31 @@ func (a *app) restoreMicroVM(ctx context.Context, req *models.MicroVM) (*models.
 		return nil, fmt.Errorf("an error occurred when attempting to validate the restored microvm spec: %w", validErr)
 	}
 
+	createdMVM, err := a.saveRestoredMicroVM(ctx, snapshot, sourceSpec, mvm)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := a.publishMicroVMCreated(ctx, mvm); err != nil {
+		return nil, err
+	}
+
+	return createdMVM, nil
+}
+
+// saveRestoredMicroVM checks UID uniqueness, allocates the restore generation,
+// and persists the restored microvm under its per-UID lock so two concurrent
+// restores with the same caller-supplied UID cannot both pass the check. The
+// lock is released before the created event is published.
+func (a *app) saveRestoredMicroVM(
+	ctx context.Context,
+	snapshot *models.Snapshot,
+	sourceSpec *models.MicroVMSpec,
+	mvm *models.MicroVM,
+) (*models.MicroVM, error) {
+	a.vmLocks.Lock(mvm.ID.UID())
+	defer a.vmLocks.Unlock(mvm.ID.UID())
+
 	if err := a.checkMicroVMNotExists(ctx, mvm.ID); err != nil {
 		return nil, err
 	}
@@ -113,7 +138,7 @@ func (a *app) restoreMicroVM(ctx context.Context, req *models.MicroVM) (*models.
 	mvm.Spec.SnapshotSource.Generation = generation
 	addRestoreMarkers(mvm, snapshot.UID, generation)
 
-	return a.saveNewMicroVM(ctx, mvm)
+	return a.persistNewMicroVM(ctx, mvm)
 }
 
 // checkRestoreRequest rejects a restore request that sets a part of the spec. The
@@ -128,6 +153,12 @@ func checkRestoreRequest(req *models.MicroVM) error {
 
 	if source.Snapshot.UID == "" && (source.Snapshot.Name == "" || source.Snapshot.Namespace == "") {
 		return coreerrs.NewInvalidArgument("snapshot_source.snapshot needs a uid, or a name and a namespace")
+	}
+
+	if source.UID != "" {
+		if err := validation.ValidateMicroVMUID(source.UID); err != nil {
+			return coreerrs.NewInvalidArgument(err.Error())
+		}
 	}
 
 	if !req.ID.IsEmpty() {
