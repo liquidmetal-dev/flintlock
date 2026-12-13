@@ -388,12 +388,33 @@ func (p *microvmCreateOrUpdatePlan) addNetworkSteps(ctx context.Context,
 			vm.Status.NetworkInterfaces[iface.GuestDeviceName] = status
 		}
 
-		if err := p.addStep(ctx, network.NewNetworkInterface(&vm.ID, &iface, status, networkSvc)); err != nil {
+		step := network.NewNetworkInterfaceWithName(
+			&vm.ID,
+			&iface,
+			status,
+			overrideHostDeviceName(vm, iface.GuestDeviceName),
+			networkSvc,
+		)
+		if err := p.addStep(ctx, step); err != nil {
 			return fmt.Errorf("adding create network interface step: %w", err)
 		}
 	}
 
 	return nil
+}
+
+func overrideHostDeviceName(vm *models.MicroVM, guestDeviceName string) string {
+	if vm.Spec.SnapshotSource == nil {
+		return ""
+	}
+
+	for _, override := range vm.Spec.SnapshotSource.NetworkOverrides {
+		if override.GuestDeviceName == guestDeviceName {
+			return override.HostDeviceName
+		}
+	}
+
+	return ""
 }
 
 func (p *microvmCreateOrUpdatePlan) ensureStatus() {

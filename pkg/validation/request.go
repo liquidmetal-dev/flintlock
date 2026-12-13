@@ -3,6 +3,8 @@ package validation
 import (
 	"errors"
 	"regexp"
+	"strings"
+	"unicode"
 
 	mvmv1 "github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	snapv1 "github.com/liquidmetal-dev/flintlock/api/services/snapshot/v1alpha1"
@@ -10,23 +12,30 @@ import (
 	"github.com/liquidmetal-dev/flintlock/core/models"
 )
 
+const maxHostDeviceNameLength = 15 // Linux IFNAMSIZ (16) minus the NUL terminator.
+
 var (
 	microvmUIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 
-	ErrCreateRequestRequired       = errors.New("create microvm request is required")
-	ErrMicroVMOrSnapshotSource     = errors.New("exactly one of microvm and snapshot_source is required")
-	ErrSnapshotSourceNameRequired  = errors.New("snapshot_source.name is required")
-	ErrSnapshotSourceRefRequired   = errors.New("snapshot_source.snapshot is required")
-	ErrSnapshotSourceUIDInvalid = errors.New(
+	ErrCreateRequestRequired      = errors.New("create microvm request is required")
+	ErrMicroVMOrSnapshotSource    = errors.New("exactly one of microvm and snapshot_source is required")
+	ErrSnapshotSourceNameRequired = errors.New("snapshot_source.name is required")
+	ErrSnapshotSourceRefRequired  = errors.New("snapshot_source.snapshot is required")
+	ErrSnapshotSourceUIDInvalid   = errors.New(
 		"snapshot_source.uid must be 1 to 26 alphanumeric, hyphen or underscore characters starting with an alphanumeric",
 	)
 	ErrSnapshotRefInvalid          = errors.New("snapshot reference needs a uid, or a name and a namespace")
 	ErrSnapshotMemoryModeUnknown   = errors.New("snapshot_source.memory_mode is not a known memory mode")
-	ErrSnapshotNetworkOverrideName = errors.New("snapshot_source.network_overrides need a guest and a host device name")
-	ErrCreateSnapshotRequired      = errors.New("create snapshot request is required")
-	ErrSnapshotSourceUIDRequired   = errors.New("source_uid is required")
-	ErrSnapshotNameEmpty           = errors.New("name must not be empty when it is set")
-	ErrSnapshotAfterUnknown        = errors.New("after is not a known value")
+	ErrSnapshotNetworkOverrideName = errors.New(
+		"snapshot_source.network_overrides need a guest and a host device name",
+	)
+	ErrSnapshotNetworkOverrideHostName = errors.New(
+		"snapshot_source.network_overrides host_device_name must be a valid Linux network interface name",
+	)
+	ErrCreateSnapshotRequired    = errors.New("create snapshot request is required")
+	ErrSnapshotSourceUIDRequired = errors.New("source_uid is required")
+	ErrSnapshotNameEmpty         = errors.New("name must not be empty when it is set")
+	ErrSnapshotAfterUnknown      = errors.New("after is not a known value")
 )
 
 // ValidateMicroVMUID checks that a caller-supplied microvm UID is a bounded,
@@ -34,6 +43,26 @@ var (
 func ValidateMicroVMUID(uid string) error {
 	if uid == "" || len(uid) > models.UIDLength || !microvmUIDPattern.MatchString(uid) {
 		return ErrSnapshotSourceUIDInvalid
+	}
+
+	return nil
+}
+
+// ValidateHostDeviceName checks that name satisfies Linux network interface
+// naming rules (1..15 bytes, not "." or "..", no "/" or whitespace/control chars).
+func ValidateHostDeviceName(name string) error {
+	if name == "" || len(name) > maxHostDeviceNameLength || name == "." || name == ".." {
+		return ErrSnapshotNetworkOverrideHostName
+	}
+
+	if strings.ContainsRune(name, '/') {
+		return ErrSnapshotNetworkOverrideHostName
+	}
+
+	for _, r := range name {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return ErrSnapshotNetworkOverrideHostName
+		}
 	}
 
 	return nil
@@ -87,6 +116,10 @@ func validateSnapshotSource(source *types.SnapshotSource) error {
 	for _, override := range source.GetNetworkOverrides() {
 		if override.GetGuestDeviceName() == "" || override.GetHostDeviceName() == "" {
 			return ErrSnapshotNetworkOverrideName
+		}
+
+		if err := ValidateHostDeviceName(override.GetHostDeviceName()); err != nil {
+			return err
 		}
 	}
 

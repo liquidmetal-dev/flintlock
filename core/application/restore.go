@@ -120,6 +120,10 @@ func (a *app) saveRestoredMicroVM(
 		return nil, err
 	}
 
+	if err := a.checkNetworkOverridesAvailable(ctx, mvm.Spec.SnapshotSource.NetworkOverrides); err != nil {
+		return nil, err
+	}
+
 	generation, err := a.ports.SnapshotRepo.NextGeneration(ctx, snapshot.UID)
 	if err != nil {
 		return nil, fmt.Errorf("taking the restore generation of snapshot %s: %w", snapshot.UID, err)
@@ -310,21 +314,35 @@ func (a *app) buildRestoredMicroVM(
 	mvm := &models.MicroVM{
 		ID:   *vmid,
 		Spec: spec,
+		Status: models.MicroVMStatus{
+			NetworkInterfaces: models.NetworkInterfaceStatuses{},
+		},
 	}
 
-	if err := applyNetworkOverrides(mvm, source.NetworkOverrides); err != nil {
+	if err := validateNetworkOverrides(mvm, source.NetworkOverrides); err != nil {
 		return nil, err
 	}
 
 	return mvm, nil
 }
 
-// applyNetworkOverrides names the host devices of the interfaces the overrides
-// name. The network steps create the other host devices with generated names.
-func applyNetworkOverrides(mvm *models.MicroVM, overrides []models.HostNetworkOverride) error {
-	mvm.Status.NetworkInterfaces = models.NetworkInterfaceStatuses{}
+// validateNetworkOverrides checks that every network override refers to a
+// guest interface of the snapshot, uses a valid Linux device name, and does
+// not repeat a guest or host device name. Status.NetworkInterfaces is left
+// empty until the network create step creates and owns each device.
+func validateNetworkOverrides(mvm *models.MicroVM, overrides []models.HostNetworkOverride) error {
+	seenGuest := make(map[string]struct{}, len(overrides))
+	seenHost := make(map[string]struct{}, len(overrides))
 
 	for _, override := range overrides {
+		if override.GuestDeviceName == "" || override.HostDeviceName == "" {
+			return coreerrs.NewInvalidArgument("network override needs a guest and a host device name")
+		}
+
+		if err := validation.ValidateHostDeviceName(override.HostDeviceName); err != nil {
+			return coreerrs.NewInvalidArgument(err.Error())
+		}
+
 		if !hasGuestDevice(mvm.Spec.NetworkInterfaces, override.GuestDeviceName) {
 			return coreerrs.NewInvalidArgument(fmt.Sprintf(
 				"network override for %s: the snapshot has no interface with that guest device name",
@@ -332,12 +350,75 @@ func applyNetworkOverrides(mvm *models.MicroVM, overrides []models.HostNetworkOv
 			))
 		}
 
-		if _, ok := mvm.Status.NetworkInterfaces[override.GuestDeviceName]; ok {
+		if _, ok := seenGuest[override.GuestDeviceName]; ok {
 			return coreerrs.NewInvalidArgument("more than one network override for " + override.GuestDeviceName)
 		}
 
-		mvm.Status.NetworkInterfaces[override.GuestDeviceName] = &models.NetworkInterfaceStatus{
-			HostDeviceName: override.HostDeviceName,
+		seenGuest[override.GuestDeviceName] = struct{}{}
+
+		if _, ok := seenHost[override.HostDeviceName]; ok {
+			return coreerrs.NewInvalidArgument("more than one network override uses host device " + override.HostDeviceName)
+		}
+
+		seenHost[override.HostDeviceName] = struct{}{}
+	}
+
+	return nil
+}
+
+// checkNetworkOverridesAvailable rejects any requested host device name that
+// already exists on the host or is already assigned to another microvm, so a
+// restore can only create and own fresh devices.
+func (a *app) checkNetworkOverridesAvailable(ctx context.Context, overrides []models.HostNetworkOverride) error {
+	if len(overrides) == 0 {
+		return nil
+	}
+
+	wanted := make(map[string]struct{}, len(overrides))
+
+	for _, override := range overrides {
+		wanted[override.HostDeviceName] = struct{}{}
+
+		if a.ports.NetworkService != nil {
+			exists, err := a.ports.NetworkService.IfaceExists(ctx, override.HostDeviceName)
+			if err != nil {
+				return fmt.Errorf("checking if host network device %q exists: %w", override.HostDeviceName, err)
+			}
+
+			if exists {
+				return coreerrs.NewFailedPrecondition(fmt.Sprintf(
+					"host network device %q already exists", override.HostDeviceName,
+				))
+			}
+		}
+	}
+
+	existing, err := a.ports.Repo.GetAll(ctx, models.ListMicroVMQuery{})
+	if err != nil {
+		return fmt.Errorf("listing microvms to check network override collisions: %w", err)
+	}
+
+	for _, vm := range existing {
+		for _, status := range vm.Status.NetworkInterfaces {
+			if status == nil {
+				continue
+			}
+
+			if _, collision := wanted[status.HostDeviceName]; collision {
+				return coreerrs.NewFailedPrecondition(fmt.Sprintf(
+					"host network device %q is already assigned to microvm %s", status.HostDeviceName, vm.ID.UID(),
+				))
+			}
+		}
+
+		if vm.Spec.SnapshotSource != nil && vm.Spec.SnapshotSource.RestorePending() {
+			for _, override := range vm.Spec.SnapshotSource.NetworkOverrides {
+				if _, collision := wanted[override.HostDeviceName]; collision {
+					return coreerrs.NewFailedPrecondition(fmt.Sprintf(
+						"host network device %q is already assigned to microvm %s", override.HostDeviceName, vm.ID.UID(),
+					))
+				}
+			}
 		}
 	}
 

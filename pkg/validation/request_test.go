@@ -106,6 +106,18 @@ func TestValidateCreateMicroVMRequest(t *testing.T) {
 			wantErr: ErrSnapshotNetworkOverrideName,
 		},
 		{
+			name: "network override with invalid host device name",
+			req: func() *mvmv1.CreateMicroVMRequest {
+				source := validSnapshotSource()
+				source.NetworkOverrides = []*types.HostNetworkOverride{
+					{GuestDeviceName: "eth1", HostDeviceName: "this-name-is-way-too-long"},
+				}
+
+				return &mvmv1.CreateMicroVMRequest{SnapshotSource: source}
+			}(),
+			wantErr: ErrSnapshotNetworkOverrideHostName,
+		},
+		{
 			name: "valid caller-supplied uid",
 			req: func() *mvmv1.CreateMicroVMRequest {
 				source := validSnapshotSource()

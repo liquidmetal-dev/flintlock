@@ -441,3 +441,29 @@ func TestApp_ReconcileMicroVM_FailedRestoreCancelledContext(t *testing.T) {
 	mocks.expectGet(saved)
 	Expect(app.ReconcileMicroVM(context.Background(), vm.ID)).To(Succeed())
 }
+
+func TestApp_ReconcileMicroVM_FailedRestoreDoesNotDeleteCollidingOverride(t *testing.T) {
+	RegisterTestingT(t)
+
+	app, mocks := newReconcileTestApp(t)
+	vm := pendingRestoreVM()
+	vm.Spec.SnapshotSource.NetworkOverrides = []models.HostNetworkOverride{
+		{GuestDeviceName: "eth1", HostDeviceName: "br0"},
+	}
+
+	// Host bridge br0 already exists before this restore runs.
+	mocks.host.ifaces["br0"] = true
+
+	mocks.expectGet(vm)
+	// eth0 succeeds and creates a new TAP; eth1 fails because br0 already exists.
+	mocks.expectNetworkCreate(1)
+	// Cleanup deletes only eth0's created TAP and never calls IfaceDelete on br0.
+	mocks.expectNetworkDelete(1)
+
+	saved := mocks.expectSave()
+
+	Expect(app.ReconcileMicroVM(context.Background(), vm.ID)).To(Succeed())
+	Expect(saved.Status.State).To(Equal(models.MicroVMState(models.FailedState)))
+	Expect(mocks.host.ifaces).To(HaveKey("br0"), "pre-existing host interface must not be deleted")
+	Expect(mocks.host.ifaces).To(HaveLen(1))
+}
