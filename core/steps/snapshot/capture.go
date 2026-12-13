@@ -14,6 +14,12 @@ import (
 	"github.com/liquidmetal-dev/flintlock/pkg/log"
 )
 
+const (
+	abortResumeTimeout   = 15 * time.Second
+	abortInFlightTimeout = 30 * time.Second
+	abortRemoveTimeout   = 15 * time.Second
+)
+
 // Locker locks a microvm by its uid.
 type Locker interface {
 	// Lock takes the lock of the microvm, and waits until it is free.
@@ -64,11 +70,13 @@ type Capture struct {
 	in CaptureInput
 	vm *models.MicroVM
 
-	lockedUID     string
-	paused        bool
-	pausedAt      time.Time
-	pauseDeadline time.Time
-	volume        *models.CapturedVolume
+	lockedUID      string
+	pauseAttempted bool
+	paused         bool
+	pausedAt       time.Time
+	pauseDeadline  time.Time
+	volume         *models.CapturedVolume
+	inFlight       <-chan error
 }
 
 // NewCapture returns the state of a capture that has not started.
@@ -77,34 +85,114 @@ func NewCapture(in CaptureInput) *Capture {
 }
 
 // Abort makes the source and the snapshot directory safe after a step failed
-// with cause. It resumes the source if it is paused, releases the lock of the
-// source, and removes every file of the snapshot but its record. It returns
-// cause, with the error of a failed resume or removal.
+// with cause. It resumes the source if it is paused (or reconciles an attempted
+// pause whose outcome is uncertain), releases the lock of the source, waits for
+// any unfinished capture work to finish before removing snapshot files, and
+// returns cause along with any abort errors.
 func (c *Capture) Abort(ctx context.Context, cause error) error {
 	// The context may be the reason the step failed, and the source must be
 	// resumed regardless.
-	ctx = context.WithoutCancel(ctx)
-	logger := c.logger(ctx)
+	baseCtx := context.WithoutCancel(ctx)
+	logger := c.logger(baseCtx)
 
 	err := cause
 
-	if c.paused {
-		if resumeErr := c.resume(ctx); resumeErr != nil {
-			logger.WithError(resumeErr).Error("resuming the source microvm after a failed snapshot")
-
-			err = fmt.Errorf("%w; and resuming the source microvm failed: %w", err, resumeErr)
-		}
+	if resumeErr := c.reconcilePauseOnAbort(baseCtx, logger); resumeErr != nil {
+		err = fmt.Errorf("%w; %w", err, resumeErr)
 	}
 
 	c.unlock()
 
-	if removeErr := c.in.Snapshots.RemoveFiles(ctx, c.in.Snapshot.UID); removeErr != nil {
+	if !c.waitInFlight(baseCtx, logger) {
+		return err
+	}
+
+	removeCtx, cancelRemove := context.WithTimeout(baseCtx, abortRemoveTimeout)
+	defer cancelRemove()
+
+	if removeErr := c.in.Snapshots.RemoveFiles(removeCtx, c.in.Snapshot.UID); removeErr != nil {
 		logger.WithError(removeErr).Error("removing the files of a failed snapshot")
 
 		err = fmt.Errorf("%w; and removing the files of the snapshot failed: %w", err, removeErr)
 	}
 
 	return err
+}
+
+func (c *Capture) reconcilePauseOnAbort(baseCtx context.Context, logger *logrus.Entry) error {
+	if !c.paused && !c.pauseAttempted {
+		return nil
+	}
+
+	resumeCtx, cancel := context.WithTimeout(baseCtx, abortResumeTimeout)
+	defer cancel()
+
+	if c.paused {
+		if resumeErr := c.resume(resumeCtx); resumeErr != nil {
+			logger.WithError(resumeErr).Error("resuming the source microvm after a failed snapshot")
+
+			return fmt.Errorf("and resuming the source microvm failed: %w", resumeErr)
+		}
+
+		return nil
+	}
+
+	c.pauseAttempted = false
+
+	state, stateErr := c.in.Provider.State(resumeCtx, c.vm.ID.String())
+	if stateErr != nil {
+		logger.WithError(stateErr).Error("checking the source microvm state after a failed pause")
+
+		return fmt.Errorf("and checking the source microvm state failed: %w", stateErr)
+	}
+
+	if state != ports.MicroVMStatePaused {
+		return nil
+	}
+
+	if resumeErr := c.resume(resumeCtx); resumeErr != nil {
+		logger.WithError(resumeErr).Error("resuming the source microvm after an uncertain pause")
+
+		return fmt.Errorf("and resuming the source microvm failed: %w", resumeErr)
+	}
+
+	return nil
+}
+
+// waitInFlight coordinates unfinished capture work that outlived the pause
+// budget before RemoveFiles runs, so late writes cannot repopulate the
+// snapshot directory after cleanup. If the operation stays blocked past the
+// grace period, file cleanup is deferred until it eventually exits.
+func (c *Capture) waitInFlight(baseCtx context.Context, logger *logrus.Entry) bool {
+	if c.inFlight == nil {
+		return true
+	}
+
+	inFlight := c.inFlight
+	c.inFlight = nil
+
+	waitCtx, cancel := context.WithTimeout(baseCtx, abortInFlightTimeout)
+	defer cancel()
+
+	select {
+	case <-inFlight:
+		return true
+	case <-waitCtx.Done():
+		logger.Warn("capture operation still running after abort grace period; deferring file cleanup until it exits")
+
+		go func() {
+			<-inFlight
+
+			bgCtx, bgCancel := context.WithTimeout(baseCtx, abortRemoveTimeout)
+			defer bgCancel()
+
+			if removeErr := c.in.Snapshots.RemoveFiles(bgCtx, c.in.Snapshot.UID); removeErr != nil {
+				logger.WithError(removeErr).Error("removing the files of a failed snapshot after late exit")
+			}
+		}()
+
+		return false
+	}
 }
 
 func (c *Capture) lock(_ context.Context) error {
@@ -124,12 +212,15 @@ func (c *Capture) unlock() {
 }
 
 func (c *Capture) pause(ctx context.Context) error {
+	c.pauseAttempted = true
+	c.pausedAt = c.in.Clock()
+
 	if err := c.in.Provider.Pause(ctx, c.vm); err != nil {
 		return fmt.Errorf("pausing microvm %s: %w", c.vm.ID, err)
 	}
 
 	c.paused = true
-	c.pausedAt = c.in.Clock()
+	c.pauseAttempted = false
 	c.pauseDeadline = time.Now().Add(c.in.PauseBudget)
 
 	return nil
@@ -141,6 +232,7 @@ func (c *Capture) resume(ctx context.Context) error {
 	}
 
 	c.paused = false
+	c.pauseAttempted = false
 
 	c.logger(ctx).WithField("pause_time", c.in.Clock().Sub(c.pausedAt).String()).Info("resumed the source microvm")
 
@@ -148,23 +240,48 @@ func (c *Capture) resume(ctx context.Context) error {
 }
 
 // withinBudget runs fn with a context that ends when the pause budget is
-// spent. It returns a PauseBudgetExceededError when the budget was spent
-// before fn returned.
+// spent. If fn stalls in an uncancellable call past the deadline, withinBudget
+// returns PauseBudgetExceededError immediately and records the unfinished
+// operation so Abort can resume the guest right away and coordinate file
+// cleanup once fn exits.
 func (c *Capture) withinBudget(ctx context.Context, fn func(ctx context.Context) error) error {
 	budgetCtx, cancel := context.WithDeadline(ctx, c.pauseDeadline)
-	defer cancel()
 
-	if budgetCtx.Err() == nil {
-		if err := fn(budgetCtx); err != nil && !c.budgetSpent(ctx, budgetCtx) {
-			return err
+	if err := budgetCtx.Err(); err != nil {
+		cancel()
+
+		if c.budgetSpent(ctx, budgetCtx) {
+			return &PauseBudgetExceededError{Budget: c.in.PauseBudget}
 		}
+
+		return err
 	}
 
-	if c.budgetSpent(ctx, budgetCtx) {
-		return &PauseBudgetExceededError{Budget: c.in.PauseBudget}
-	}
+	done := make(chan error, 1)
 
-	return nil
+	go func() {
+		done <- fn(budgetCtx)
+	}()
+
+	select {
+	case err := <-done:
+		cancel()
+
+		if c.budgetSpent(ctx, budgetCtx) {
+			return &PauseBudgetExceededError{Budget: c.in.PauseBudget}
+		}
+
+		return err
+	case <-budgetCtx.Done():
+		cancel()
+		c.inFlight = done
+
+		if c.budgetSpent(ctx, budgetCtx) {
+			return &PauseBudgetExceededError{Budget: c.in.PauseBudget}
+		}
+
+		return ctx.Err()
+	}
 }
 
 func (c *Capture) budgetSpent(parent, budgetCtx context.Context) bool {
