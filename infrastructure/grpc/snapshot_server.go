@@ -179,7 +179,7 @@ func useCaseError(action string, err error) error {
 	switch {
 	case coreerrs.IsSnapshotNotFound(err), coreerrs.IsSpecNotFound(err):
 		code = codes.NotFound
-	case coreerrs.IsSnapshotAlreadyExists(err):
+	case coreerrs.IsSnapshotAlreadyExists(err), coreerrs.IsSpecAlreadyExists(err):
 		code = codes.AlreadyExists
 	case coreerrs.IsFailedPrecondition(err):
 		code = codes.FailedPrecondition

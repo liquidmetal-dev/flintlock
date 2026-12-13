@@ -29,17 +29,6 @@ var (
 	)
 )
 
-type specAlreadyExistsError struct {
-	name      string
-	namespace string
-	uid       string
-}
-
-// Error returns the error message.
-func (e specAlreadyExistsError) Error() string {
-	return fmt.Sprintf("microvm spec %s/%s/%s already exists", e.namespace, e.name, e.uid)
-}
-
 type specNotFoundError struct {
 	name      string
 	namespace string

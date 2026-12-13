@@ -222,7 +222,7 @@ func TestApp_CreateMicroVM_Restore(t *testing.T) {
 		mocks.hostInfo.EXPECT().Facts(gomock.Any(), models.VMMTypeFirecracker).Return(restoreFacts(desc), nil),
 		mocks.ids.EXPECT().GenerateRandom().Return(restoreNewUID, nil),
 		mocks.repo.EXPECT().
-			Get(gomock.Any(), ports.RepositoryGetOptions{Name: "clone1", Namespace: "ns1", UID: restoreNewUID}).
+			Get(gomock.Any(), ports.RepositoryGetOptions{UID: restoreNewUID}).
 			Return(nil, nil),
 		mocks.snapshots.EXPECT().NextGeneration(gomock.Any(), testSnapshotUID).Return(3, nil),
 		mocks.repo.EXPECT().Save(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -298,8 +298,8 @@ func TestApp_CreateMicroVM_RestoreOverrides(t *testing.T) {
 	expectRestoreLookups(mocks, readySnapshot(), restoreFacts(desc), models.VMMTypeFirecracker)
 	mocks.fc.EXPECT().Capabilities().Return(restoreCapabilities).AnyTimes()
 	mocks.repo.EXPECT().
-		Get(gomock.Any(), ports.RepositoryGetOptions{Name: "clone1", Namespace: "ns2", UID: "given-uid"}).
-		Return(nil, coreerrs.NewSpecNotFound("clone1", "ns2", "", "given-uid"))
+		Get(gomock.Any(), ports.RepositoryGetOptions{UID: "given-uid"}).
+		Return(nil, coreerrs.NewSpecNotFound("", "", "", "given-uid"))
 	mocks.snapshots.EXPECT().NextGeneration(gomock.Any(), testSnapshotUID).Return(1, nil)
 	mocks.repo.EXPECT().Save(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, vm *models.MicroVM) (*models.MicroVM, error) {
@@ -389,6 +389,24 @@ func TestApp_CreateMicroVM_RestoreRejections(t *testing.T) {
 			name:      "no snapshot reference",
 			source:    func(s *models.SnapshotSource) { s.Snapshot = models.SnapshotRef{Name: "snap1"} },
 			expectErr: "snapshot_source.snapshot needs a uid",
+			invalid:   true,
+		},
+		{
+			name:      "path traversal uid",
+			source:    func(s *models.SnapshotSource) { s.UID = ".." },
+			expectErr: "snapshot_source.uid",
+			invalid:   true,
+		},
+		{
+			name:      "uid with slash",
+			source:    func(s *models.SnapshotSource) { s.UID = "a/b" },
+			expectErr: "snapshot_source.uid",
+			invalid:   true,
+		},
+		{
+			name:      "uid too long",
+			source:    func(s *models.SnapshotSource) { s.UID = "012345678901234567890123456" },
+			expectErr: "snapshot_source.uid",
 			invalid:   true,
 		},
 		{
@@ -731,4 +749,31 @@ func TestApp_CreateMicroVM_RestoreTwice(t *testing.T) {
 		Expect(vm.Spec.SnapshotSource.Snapshot).To(Equal(models.SnapshotRef{UID: testSnapshotUID}))
 		Expect(vm.Status.NetworkInterfaces).To(BeEmpty())
 	}
+}
+
+func TestApp_CreateMicroVM_RestoreRejectsDuplicateUIDAcrossNames(t *testing.T) {
+	RegisterTestingT(t)
+
+	app, mocks := newRestoreTestApp(t)
+	desc := restoreDescriptor(models.VMMTypeFirecracker)
+	writeSnapshotFiles(t, mocks.fs, desc, restoreSourceSpec(models.VMMTypeFirecracker))
+
+	existingID, err := models.NewVMID("other-vm", "other-ns", "shared-uid")
+	Expect(err).NotTo(HaveOccurred())
+
+	source := defaultSnapshotSource()
+	source.Name = "clone-with-dup-uid"
+	source.Namespace = "ns1"
+	source.UID = "shared-uid"
+
+	expectRestoreLookups(mocks, readySnapshot(), restoreFacts(desc), models.VMMTypeFirecracker)
+	mocks.fc.EXPECT().Capabilities().Return(restoreCapabilities).AnyTimes()
+	mocks.repo.EXPECT().
+		Get(gomock.Any(), ports.RepositoryGetOptions{UID: "shared-uid"}).
+		Return(&models.MicroVM{ID: *existingID}, nil)
+
+	_, err = app.CreateMicroVM(context.Background(), restoreRequest(source))
+	Expect(err).To(HaveOccurred())
+	Expect(coreerrs.IsSpecAlreadyExists(err)).To(BeTrue(), err.Error())
+	Expect(err.Error()).To(ContainSubstring("shared-uid"))
 }
