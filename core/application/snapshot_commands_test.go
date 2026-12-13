@@ -192,6 +192,17 @@ func TestApp_CreateSnapshot_Rejections(t *testing.T) {
 			precondition: true,
 		},
 		{
+			name: "macvtap network interface",
+			req:  models.CreateSnapshotRequest{SourceUID: testUID},
+			vm: func(vm *models.MicroVM) {
+				vm.Spec.NetworkInterfaces = []models.NetworkInterface{
+					{GuestDeviceName: "eth0", Type: models.IfaceTypeMacvtap},
+				}
+			},
+			expectErr:    "a microvm with a macvtap interface cannot be snapshotted",
+			precondition: true,
+		},
+		{
 			name:         "guest agent not allowed",
 			req:          models.CreateSnapshotRequest{SourceUID: testUID},
 			vm:           func(vm *models.MicroVM) { vm.Spec.AllowGuestAgent = false },

@@ -20,6 +20,8 @@ A microVM can be snapshotted when all of these are true:
 - Its provider advertises the `snapshot` capability.
 - Its root volume is an [`OVERLAY` volume](volumes.md#overlay-root).
 - It has no additional volumes, no virtiofs volumes and no `FULL` volumes.
+- Its network interfaces are all `TAP` interfaces (macvtap interfaces are not
+  supported for snapshot or restore in this version).
 - It has `allow_guest_agent` set, and the guest agent is ready. Restoring
   requires [guest-agent](https://github.com/liquidmetal-dev/guest-agent) v0.5.0
   or newer so the agent recovers cleanly after the vsock device resets.
@@ -28,10 +30,10 @@ A microVM can be snapshotted when all of these are true:
 `CreateSnapshot` fails with `FAILED_PRECONDITION` when a rule is not met. The
 error gives the reason.
 
-Only `TAP` network interfaces can be restored in this version. Firecracker has
-no macvtap support, and Cloud Hypervisor cannot restore a macvtap interface
-because macvtap devices are passed as open file descriptors that its `--restore`
-command line does not accept.
+Only `TAP` network interfaces can be snapshotted and restored in this version.
+Firecracker has no macvtap support, and Cloud Hypervisor cannot restore a
+macvtap interface because macvtap devices are passed as open file descriptors
+that its `--restore` command line does not accept.
 
 ## Take a snapshot
 
