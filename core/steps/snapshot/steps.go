@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	coreerrs "github.com/liquidmetal-dev/flintlock/core/errors"
+	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
 	"github.com/liquidmetal-dev/flintlock/pkg/planner"
 )
@@ -104,16 +105,25 @@ func (c *Capture) vmmSnapshot(ctx context.Context) error {
 func (c *Capture) diskCapture(ctx context.Context) error {
 	ref := ports.VolumeRef{VMID: c.vm.ID, VolumeID: c.vm.Spec.RootVolume.ID}
 
-	return c.withinBudget(ctx, func(ctx context.Context) error {
-		volume, err := c.in.Volumes.Capture(ctx, ref, c.in.Dir)
-		if err != nil {
-			return fmt.Errorf("capturing the root volume of microvm %s: %w", c.vm.ID, err)
+	var volume *models.CapturedVolume
+
+	err := c.withinBudget(ctx, func(ctx context.Context) error {
+		captured, captureErr := c.in.Volumes.Capture(ctx, ref, c.in.Dir)
+		if captureErr != nil {
+			return fmt.Errorf("capturing the root volume of microvm %s: %w", c.vm.ID, captureErr)
 		}
 
-		c.volume = volume
+		volume = captured
 
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+
+	c.volume = volume
+
+	return nil
 }
 
 func (c *Capture) resumeAndUnlock(ctx context.Context) error {

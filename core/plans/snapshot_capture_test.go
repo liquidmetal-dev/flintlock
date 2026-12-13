@@ -790,3 +790,215 @@ func TestRunSnapshotCapture_FailedRemoval(t *testing.T) {
 	Expect(err).To(MatchError(errResumeTest))
 	Expect(err.Error()).To(ContainSubstring("removing the files of the snapshot failed"))
 }
+
+func TestRunSnapshotCapture_UncertainPauseFailure(t *testing.T) {
+	t.Run("resumes when vmm actually paused despite pause error", func(t *testing.T) {
+		RegisterTestingT(t)
+
+		c := newCaptureTest(t)
+		ctx, cancel := context.WithCancel(c.ctx)
+		c.ctx = ctx
+
+		c.expectRunning()
+		c.m.provider.EXPECT().Pause(gomock.Any(), c.vm).DoAndReturn(func(_ context.Context, _ *models.MicroVM) error {
+			c.m.rec.add("pause")
+			cancel()
+
+			return context.Canceled
+		})
+		c.m.provider.EXPECT().State(gomock.Any(), c.vm.ID.String()).DoAndReturn(
+			func(stateCtx context.Context, _ string) (ports.MicroVMState, error) {
+				Expect(stateCtx.Err()).NotTo(HaveOccurred(), "state check uses a live cleanup context")
+				_, hasDeadline := stateCtx.Deadline()
+				Expect(hasDeadline).To(BeTrue(), "state check uses a bounded cleanup context")
+				c.m.rec.add("abort-state")
+
+				return ports.MicroVMStatePaused, nil
+			})
+		c.m.provider.EXPECT().Resume(gomock.Any(), c.vm).DoAndReturn(
+			func(resumeCtx context.Context, _ *models.MicroVM) error {
+				Expect(resumeCtx.Err()).NotTo(HaveOccurred(), "resume uses a live cleanup context")
+				_, hasDeadline := resumeCtx.Deadline()
+				Expect(hasDeadline).To(BeTrue(), "resume uses a bounded cleanup context")
+				c.m.rec.add("resume")
+
+				return nil
+			})
+		c.m.snapshots.EXPECT().RemoveFiles(gomock.Any(), captureSnapshotUID).DoAndReturn(
+			func(removeCtx context.Context, _ string) error {
+				Expect(removeCtx.Err()).NotTo(HaveOccurred(), "remove files uses a live cleanup context")
+				_, hasDeadline := removeCtx.Deadline()
+				Expect(hasDeadline).To(BeTrue(), "remove files uses a bounded cleanup context")
+				c.m.rec.add("remove-files")
+
+				return nil
+			})
+
+		err := c.run()
+		Expect(err).To(MatchError(context.Canceled))
+		Expect(c.m.rec.list()).To(Equal([]string{
+			lockCall("lock"), "get", "state", "pause", "abort-state", "resume", lockCall("unlock"), "remove-files",
+		}))
+		Expect(c.m.locks.held).To(BeEmpty())
+	})
+
+	t.Run("skips resume when vmm remained running after pause error", func(t *testing.T) {
+		RegisterTestingT(t)
+
+		c := newCaptureTest(t)
+		c.expectRunning()
+		c.m.provider.EXPECT().Pause(gomock.Any(), c.vm).DoAndReturn(func(_ context.Context, _ *models.MicroVM) error {
+			c.m.rec.add("pause")
+
+			return errCaptureTest
+		})
+		c.m.provider.EXPECT().State(gomock.Any(), c.vm.ID.String()).DoAndReturn(
+			func(_ context.Context, _ string) (ports.MicroVMState, error) {
+				c.m.rec.add("abort-state")
+
+				return ports.MicroVMStateRunning, nil
+			})
+		c.expectRemoveFiles()
+
+		err := c.run()
+		Expect(err).To(MatchError(errCaptureTest))
+		Expect(c.m.rec.list()).To(Equal([]string{
+			lockCall("lock"), "get", "state", "pause", "abort-state", lockCall("unlock"), "remove-files",
+		}))
+	})
+
+	t.Run("reports state check failure after pause error", func(t *testing.T) {
+		RegisterTestingT(t)
+
+		c := newCaptureTest(t)
+		c.expectRunning()
+		c.m.provider.EXPECT().Pause(gomock.Any(), c.vm).Return(errCaptureTest)
+		c.m.provider.EXPECT().State(gomock.Any(), c.vm.ID.String()).Return(ports.MicroVMStateUnknown, errResumeTest)
+		c.expectRemoveFiles()
+
+		err := c.run()
+		Expect(err).To(MatchError(errCaptureTest))
+		Expect(err).To(MatchError(errResumeTest))
+		Expect(err.Error()).To(ContainSubstring("checking the source microvm state failed"))
+		Expect(c.m.locks.held).To(BeEmpty())
+	})
+}
+
+func TestRunSnapshotCapture_PauseBudgetResumesBeforeUncancellableOpExits(t *testing.T) {
+	t.Run("uncancellable vmm snapshot", func(t *testing.T) {
+		RegisterTestingT(t)
+
+		c := newCaptureTest(t)
+		c.input.PauseBudget = 20 * time.Millisecond
+
+		unblock := make(chan struct{})
+		resumed := make(chan struct{})
+		removed := make(chan struct{})
+
+		c.expectRunning()
+		c.expectPause()
+		c.m.provider.EXPECT().Snapshot(gomock.Any(), c.vm, captureDir).DoAndReturn(
+			func(_ context.Context, _ *models.MicroVM, _ string) error {
+				c.m.rec.add("vmm-snapshot-start")
+				<-unblock
+				c.m.rec.add("vmm-snapshot-end")
+
+				return nil
+			})
+		c.m.provider.EXPECT().Resume(gomock.Any(), c.vm).DoAndReturn(
+			func(ctx context.Context, _ *models.MicroVM) error {
+				Expect(ctx.Err()).NotTo(HaveOccurred())
+				c.m.rec.add("resume")
+				close(resumed)
+
+				return nil
+			})
+		c.m.snapshots.EXPECT().RemoveFiles(gomock.Any(), captureSnapshotUID).DoAndReturn(
+			func(_ context.Context, _ string) error {
+				c.m.rec.add("remove-files")
+				close(removed)
+
+				return nil
+			})
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- c.run()
+		}()
+
+		// Guest must be resumed promptly when PauseBudget expires, even while
+		// the uncancellable snapshot operation is still blocked.
+		Eventually(resumed, time.Second).Should(BeClosed())
+		// Cleanup must NOT delete snapshot files until the in-flight operation exits.
+		Consistently(removed, 50*time.Millisecond).ShouldNot(BeClosed())
+
+		close(unblock)
+
+		var err error
+		Eventually(errCh, time.Second).Should(Receive(&err))
+		Expect(err).To(MatchError(ContainSubstring("pause budget of 20ms exceeded")))
+
+		var budgetErr *snapshot.PauseBudgetExceededError
+		Expect(errors.As(err, &budgetErr)).To(BeTrue())
+		Expect(c.m.rec.list()).To(Equal([]string{
+			lockCall("lock"), "get", "state", "pause",
+			"vmm-snapshot-start", "resume", lockCall("unlock"), "vmm-snapshot-end", "remove-files",
+		}))
+	})
+
+	t.Run("uncancellable disk capture", func(t *testing.T) {
+		RegisterTestingT(t)
+
+		c := newCaptureTest(t)
+		c.input.PauseBudget = 20 * time.Millisecond
+
+		unblock := make(chan struct{})
+		resumed := make(chan struct{})
+		removed := make(chan struct{})
+
+		c.expectRunning()
+		c.expectPause()
+		c.expectSnapshot(nil)
+		c.m.volumes.EXPECT().Capture(gomock.Any(), ports.VolumeRef{VMID: c.vm.ID, VolumeID: "root"}, captureDir).
+			DoAndReturn(func(_ context.Context, _ ports.VolumeRef, _ string) (*models.CapturedVolume, error) {
+				c.m.rec.add("disk-capture-start")
+				<-unblock
+				c.m.rec.add("disk-capture-end")
+
+				return testCapturedVolume(), nil
+			})
+		c.m.provider.EXPECT().Resume(gomock.Any(), c.vm).DoAndReturn(
+			func(ctx context.Context, _ *models.MicroVM) error {
+				Expect(ctx.Err()).NotTo(HaveOccurred())
+				c.m.rec.add("resume")
+				close(resumed)
+
+				return nil
+			})
+		c.m.snapshots.EXPECT().RemoveFiles(gomock.Any(), captureSnapshotUID).DoAndReturn(
+			func(_ context.Context, _ string) error {
+				c.m.rec.add("remove-files")
+				close(removed)
+
+				return nil
+			})
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- c.run()
+		}()
+
+		Eventually(resumed, time.Second).Should(BeClosed())
+		Consistently(removed, 50*time.Millisecond).ShouldNot(BeClosed())
+
+		close(unblock)
+
+		var err error
+		Eventually(errCh, time.Second).Should(Receive(&err))
+		Expect(err).To(MatchError(ContainSubstring("pause budget of 20ms exceeded")))
+		Expect(c.m.rec.list()).To(Equal([]string{
+			lockCall("lock"), "get", "state", "pause", "vmm-snapshot",
+			"disk-capture-start", "resume", lockCall("unlock"), "disk-capture-end", "remove-files",
+		}))
+	})
+}
