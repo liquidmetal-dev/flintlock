@@ -138,6 +138,25 @@ func runServer(ctx context.Context, cfg *config.Config) error {
 		return err
 	}
 
+	if !cfg.DisableAPI {
+		if err := cfg.TLS.Validate(); err != nil {
+			cancel()
+
+			return fmt.Errorf("validating tls config: %w", err)
+		}
+	}
+
+	var shared *sharedApp
+
+	if needsApp(cfg) {
+		shared, err = defaultWiring().build(cfg, volumeCaps)
+		if err != nil {
+			cancel()
+
+			return fmt.Errorf("building application: %w", err)
+		}
+	}
+
 	if cfg.DebugEndpoint != "" {
 		wg.Add(1)
 
@@ -158,7 +177,7 @@ func runServer(ctx context.Context, cfg *config.Config) error {
 		go func() {
 			defer wg.Done()
 
-			if err := serveAPI(ctx, cfg, volumeCaps, startTime); err != nil {
+			if err := serveAPI(ctx, cfg, shared, startTime); err != nil {
 				logger.Errorf("failed serving api: %v", err)
 				// Cancel all processes if at least one fails.
 				cancel()
@@ -185,11 +204,7 @@ func runServer(ctx context.Context, cfg *config.Config) error {
 		go func() {
 			defer wg.Done()
 
-			if err := runControllers(ctx, cfg, volumeCaps); err != nil {
-				logger.Errorf("failed running controllers: %v", err)
-				// Cancel all processes if at least one fails.
-				cancel()
-			}
+			runControllers(ctx, cfg, shared)
 		}()
 	}
 
@@ -221,19 +236,10 @@ func probeHost(ctx context.Context, cfg *config.Config) (microvm.VolumeCapabilit
 	return microvm.VolumeCapabilities(probe.Run(ctx, probes)), nil
 }
 
-func serveAPI(ctx context.Context, cfg *config.Config, volumeCaps microvm.VolumeCapabilities, startTime time.Time) error {
+func serveAPI(ctx context.Context, cfg *config.Config, shared *sharedApp, startTime time.Time) error {
 	logger := log.GetLogger(ctx)
 
-	if err := cfg.TLS.Validate(); err != nil {
-		return fmt.Errorf("validating tls config: %w", err)
-	}
-
-	ports, err := inject.InitializePorts(cfg, volumeCaps)
-	if err != nil {
-		return fmt.Errorf("initialising ports for application: %w", err)
-	}
-
-	app := inject.InitializeApp(cfg, ports)
+	app := shared.app
 	server := inject.InitializeGRPCServer(cfg, app, startTime)
 
 	serverOpts, err := generateOpts(ctx, cfg)
@@ -290,18 +296,11 @@ func serveAPI(ctx context.Context, cfg *config.Config, volumeCaps microvm.Volume
 	return nil
 }
 
-func runControllers(ctx context.Context, cfg *config.Config, volumeCaps microvm.VolumeCapabilities) error {
+func runControllers(ctx context.Context, cfg *config.Config, shared *sharedApp) {
 	logger := log.GetLogger(ctx)
 
-	ports, err := inject.InitializePorts(cfg, volumeCaps)
-	if err != nil {
-		return fmt.Errorf("initialising ports for controller: %w", err)
-	}
-
-	// Both controllers use one app, so that they share the locks of the microvms.
-	app := inject.InitializeApp(cfg, ports)
-	mvmControllers := inject.InializeController(app, ports)
-	snapshotController := inject.InitializeSnapshotController(app, ports)
+	mvmControllers := inject.InializeController(shared.app, shared.ports)
+	snapshotController := inject.InitializeSnapshotController(shared.app, shared.ports)
 
 	wg := &sync.WaitGroup{}
 	wg.Add(1)
@@ -323,8 +322,6 @@ func runControllers(ctx context.Context, cfg *config.Config, volumeCaps microvm.
 	}
 
 	wg.Wait()
-
-	return nil
 }
 
 func generateOpts(ctx context.Context, cfg *config.Config) ([]grpc.ServerOption, error) {

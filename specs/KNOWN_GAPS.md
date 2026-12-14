@@ -8,13 +8,6 @@ Each entry should be addressed in a dedicated, focused PR and removed from this 
 
 ## Tier 1 — MicroVM, Snapshot, Power & Recovery Lifecycle
 
-### 1. Unshared `app` instances between gRPC API and Controllers
-- **Issue:** #1459
-- **Target invariant(s):** `invNoDeletedVMResurrection`, `invSourceNotLeftPaused`, `invCaptureLockConsistency`
-- **Code:** `internal/command/run/run.go` (`serveAPI` lines 231–237 vs. `runControllers` lines 296–304)
-- **Gap:** `serveAPI` and `runControllers` each call `inject.InitializePorts` and `inject.InitializeApp`, creating two separate `app` instances with independent `vmLocks`, `snapshotMu`, and `snapshotLocks` maps. As a result, gRPC command handlers (`PauseMicroVM`, `ResumeMicroVM`, `DeleteMicroVM`, `CreateSnapshot`, `RestoreMicroVM`) do not synchronize via in-memory locks with controller reconciliation (`ReconcileMicroVM`, `ReconcileSnapshot`, `CaptureSnapshot`, `RecoverSnapshots`).
-- **Direction:** Wire a single shared `app` instance (or shared lock coordinator / ports) across `serveAPI` and `runControllers`.
-
 ### 2. `DeleteMicroVM` lost-update resurrection against `ReconcileMicroVM`
 - **Issue:** #1460
 - **Target invariant(s):** `invNoDeletedVMResurrection`
