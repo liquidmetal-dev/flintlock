@@ -206,6 +206,14 @@ func TestApp_CreateMicroVM(t *testing.T) {
 			},
 		},
 		{
+			name:         "caller-supplied eth0 with reserved metadata mac, should fail",
+			specToCreate: createTestSpecWithGuestMAC("eth0", "aa:ff:00:00:00:01"),
+			expectError:  true,
+			// Rejected by struct validation before any port is called.
+			expect: func(rm *mock.MockMicroVMRepositoryMockRecorder, em *mock.MockEventServiceMockRecorder, im *mock.MockIDServiceMockRecorder, pm *mock.MockMicroVMServiceMockRecorder) {
+			},
+		},
+		{
 			name:         "allow guest agent but provider lacks vsock capability, should fail",
 			specToCreate: createTestSpecWithGuestAgent("id1234", "default", testUID),
 			expectError:  true,
@@ -663,6 +671,7 @@ func createTestSpecWithGuestMAC(deviceName, mac string) *models.MicroVM {
 	spec := createTestSpec("id1234", "default", testUID)
 	spec.Spec.NetworkInterfaces[0].GuestDeviceName = deviceName
 	spec.Spec.NetworkInterfaces[0].GuestMAC = mac
+	spec.Spec.NetworkInterfaces[0].AllowMetadataRequests = false
 
 	return spec
 }

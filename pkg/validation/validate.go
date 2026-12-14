@@ -78,9 +78,20 @@ func customNetworkGuestDeviceNameValidator(fieldLevel playgroundValidator.FieldL
 	return re.MatchString(name)
 }
 
+var reservedMetadataMAC = mustParseMAC(models.MetadataInterfaceMAC)
+
+func mustParseMAC(raw string) net.HardwareAddr {
+	mac, err := net.ParseMAC(raw)
+	if err != nil {
+		panic(fmt.Sprintf("invalid reserved MAC %q: %v", raw, err))
+	}
+
+	return mac
+}
+
 // customNotReservedMACValidator rejects the MAC address reserved for the metadata interface on
-// any interface other than the metadata interface itself. The VMM refuses to start two
-// interfaces sharing a MAC address, so such a spec can never run.
+// any interface other than flintlock's own metadata interface. The VMM refuses to start two
+// interfaces sharing a MAC address, so a caller-supplied spec using it can never run.
 func customNotReservedMACValidator(fieldLevel playgroundValidator.FieldLevel) bool {
 	mac, err := net.ParseMAC(fieldLevel.Field().String())
 	if err != nil {
@@ -88,14 +99,13 @@ func customNotReservedMACValidator(fieldLevel playgroundValidator.FieldLevel) bo
 		return true
 	}
 
-	reserved, _ := net.ParseMAC(models.MetadataInterfaceMAC)
-	if !bytes.Equal(mac, reserved) {
+	if !bytes.Equal(mac, reservedMetadataMAC) {
 		return true
 	}
 
 	iface, _ := fieldLevel.Parent().Interface().(models.NetworkInterface)
 
-	return iface.GuestDeviceName == models.MetadataInterfaceName
+	return iface.AllowMetadataRequests && iface.GuestDeviceName == models.MetadataInterfaceName
 }
 
 func customMicroVMSpecStructLevelValidation(structLevel playgroundValidator.StructLevel) {
