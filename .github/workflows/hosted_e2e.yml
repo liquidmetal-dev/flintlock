@@ -23,12 +23,39 @@ on:
         description: "zot release tag to install"
         required: false
         default: "v2.1.21"
+  workflow_call:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA of flintlock to check out and test (default: the ref the workflow is run on)"
+        required: false
+        type: string
+        default: ""
+      firecracker_version:
+        description: "Firecracker release tag to install"
+        required: false
+        type: string
+        default: "v1.16.1"
+      cloud_hypervisor_version:
+        description: "Cloud Hypervisor release tag to install"
+        required: false
+        type: string
+        default: "v54.1"
+      containerd_version:
+        description: "containerd release tag to install"
+        required: false
+        type: string
+        default: "v2.2.9"
+      zot_version:
+        description: "zot release tag to install"
+        required: false
+        type: string
+        default: "v2.1.21"
 
 permissions:
   contents: read
 
 concurrency:
-  group: hosted-e2e-${{ github.event.inputs.ref || github.ref }}
+  group: hosted-e2e-${{ inputs.ref || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -41,7 +68,7 @@ jobs:
         with:
           # An empty ref is the same as no ref, the action then checks out the
           # ref which the workflow was run on.
-          ref: ${{ github.event.inputs.ref }}
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
@@ -71,7 +98,7 @@ jobs:
 
       - name: Install containerd
         env:
-          CONTAINERD: ${{ github.event.inputs.containerd_version || 'v2.2.9' }}
+          CONTAINERD: ${{ inputs.containerd_version || 'v2.2.9' }}
         run: |
           tarball="containerd-${CONTAINERD#v}-linux-amd64.tar.gz"
           url="https://github.com/containerd/containerd/releases/download/${CONTAINERD}"
@@ -90,7 +117,7 @@ jobs:
 
       - name: Install zot
         env:
-          ZOT: ${{ github.event.inputs.zot_version || 'v2.1.21' }}
+          ZOT: ${{ inputs.zot_version || 'v2.1.21' }}
         run: |
           binary="zot-linux-amd64-minimal"
           url="https://github.com/project-zot/zot/releases/download/${ZOT}"
@@ -105,13 +132,13 @@ jobs:
 
       - name: Install Firecracker
         env:
-          FIRECRACKER: ${{ github.event.inputs.firecracker_version || 'v1.16.1' }}
+          FIRECRACKER: ${{ inputs.firecracker_version || 'v1.16.1' }}
         # sudo on the runner ignores -E, so the version is given with env.
         run: sudo env "FIRECRACKER=${FIRECRACKER}" ./hack/scripts/provision.sh firecracker
 
       - name: Install Cloud Hypervisor
         env:
-          CLOUD_HYPERVISOR: ${{ github.event.inputs.cloud_hypervisor_version || 'v54.1' }}
+          CLOUD_HYPERVISOR: ${{ inputs.cloud_hypervisor_version || 'v54.1' }}
         run: |
           sudo env "CLOUD_HYPERVISOR=${CLOUD_HYPERVISOR}" ./hack/scripts/provision.sh cloudhypervisor
 
