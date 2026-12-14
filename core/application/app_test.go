@@ -403,11 +403,6 @@ func TestApp_DeleteMicroVM_ClearsRetryBackoff(t *testing.T) {
 
 	rm := mock.NewMockMicroVMRepository(mockCtrl)
 	em := mock.NewMockEventService(mockCtrl)
-	im := mock.NewMockIDService(mockCtrl)
-	pm := mock.NewMockMicroVMService(mockCtrl)
-	ns := mock.NewMockNetworkService(mockCtrl)
-	is := mock.NewMockImageService(mockCtrl)
-	fs := afero.NewMemMapFs()
 
 	var saved *models.MicroVM
 
@@ -422,16 +417,9 @@ func TestApp_DeleteMicroVM_ClearsRetryBackoff(t *testing.T) {
 	em.EXPECT().Publish(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 
 	ports := &ports.Collection{
-		Repo: rm,
-		MicrovmProviders: map[string]ports.MicroVMService{
-			"mock": pm,
-		},
-		EventService:      em,
-		IdentifierService: im,
-		NetworkService:    ns,
-		ImageService:      is,
-		FileSystem:        fs,
-		Clock:             frozenTime,
+		Repo:         rm,
+		EventService: em,
+		Clock:        frozenTime,
 	}
 
 	app := application.New(&application.Config{DefaultProvider: "mock"}, ports)
