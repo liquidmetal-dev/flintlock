@@ -19,6 +19,106 @@ func TestValidation_Valid(t *testing.T) {
 	Expect(err).NotTo(HaveOccurred())
 }
 
+func TestValidation_ReservedMetadataMAC(t *testing.T) {
+	tt := []struct {
+		name                  string
+		deviceName            string
+		guestMAC              string
+		allowMetadataRequests bool
+		valid                 bool
+	}{
+		{
+			name:                  "metadata interface with reserved MAC is valid",
+			deviceName:            models.MetadataInterfaceName,
+			guestMAC:              models.MetadataInterfaceMAC,
+			allowMetadataRequests: true,
+			valid:                 true,
+		},
+		{
+			name:                  "caller-supplied eth0 with reserved MAC is rejected",
+			deviceName:            models.MetadataInterfaceName,
+			guestMAC:              models.MetadataInterfaceMAC,
+			allowMetadataRequests: false,
+			valid:                 false,
+		},
+		{
+			name:                  "non-eth0 interface with allow metadata and reserved MAC is rejected",
+			deviceName:            "eth1",
+			guestMAC:              models.MetadataInterfaceMAC,
+			allowMetadataRequests: true,
+			valid:                 false,
+		},
+		{
+			name:       "lowercase reserved MAC is rejected",
+			deviceName: "eth1",
+			guestMAC:   "aa:ff:00:00:00:01",
+			valid:      false,
+		},
+		{
+			name:       "uppercase reserved MAC is rejected",
+			deviceName: "eth1",
+			guestMAC:   "AA:FF:00:00:00:01",
+			valid:      false,
+		},
+		{
+			name:       "hyphenated reserved MAC is rejected",
+			deviceName: "eth1",
+			guestMAC:   "aa-ff-00-00-00-01",
+			valid:      false,
+		},
+		{
+			name:       "dot-separated reserved MAC is rejected",
+			deviceName: "eth1",
+			guestMAC:   "aaff.0000.0001",
+			valid:      false,
+		},
+		{
+			name:       "non-reserved MAC is valid",
+			deviceName: "eth1",
+			guestMAC:   "F5:C3:19:56:01:F4",
+			valid:      true,
+		},
+		{
+			name:       "empty MAC is valid",
+			deviceName: "eth1",
+			guestMAC:   "",
+			valid:      true,
+		},
+	}
+
+	val := NewValidator()
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			RegisterTestingT(t)
+
+			vm := basicMicroVM
+			vm.Spec.NetworkInterfaces = []models.NetworkInterface{
+				{
+					GuestDeviceName:       tc.deviceName,
+					GuestMAC:              tc.guestMAC,
+					AllowMetadataRequests: tc.allowMetadataRequests,
+					Type:                  models.IfaceTypeTap,
+				},
+			}
+
+			err := val.ValidateStruct(vm)
+			if tc.valid {
+				Expect(err).NotTo(HaveOccurred())
+
+				return
+			}
+
+			Expect(err).To(HaveOccurred())
+
+			var valErrors validator.ValidationErrors
+			Expect(errors.As(err, &valErrors)).To(BeTrue())
+			Expect(valErrors).To(HaveLen(1))
+			Expect(valErrors[0].Tag()).To(Equal("notReservedMAC"))
+		})
+	}
+}
+
 func TestValidation_MemoryMinimum(t *testing.T) {
 	RegisterTestingT(t)
 	val := NewValidator()
@@ -134,6 +234,15 @@ func TestValidation_Invalid(t *testing.T) {
 		},
 	}
 
+	reservedGuestMAC := basicMicroVM
+	reservedGuestMAC.Spec.NetworkInterfaces = []models.NetworkInterface{
+		{
+			GuestDeviceName: "eth1",
+			GuestMAC:        "aa:ff:00:00:00:01",
+			Type:            "tap",
+		},
+	}
+
 	invalidVolumes := basicMicroVM
 	invalidVolumes.Spec.RootVolume = models.Volume{}
 
@@ -171,6 +280,11 @@ func TestValidation_Invalid(t *testing.T) {
 			name:      "invalid guest device name should fail validation",
 			numErrors: 1,
 			vmspec:    invalidNetworkGuestDeviceName,
+		},
+		{
+			name:      "guest mac reserved for the metadata interface should fail validation",
+			numErrors: 1,
+			vmspec:    reservedGuestMAC,
 		},
 		{
 			name:      "should fail validation when there is no root volume",
