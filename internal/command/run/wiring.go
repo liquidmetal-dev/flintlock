@@ -10,35 +10,34 @@ import (
 	"github.com/liquidmetal-dev/flintlock/internal/inject"
 )
 
-// sharedApp is the one app of the daemon. The gRPC API and both controllers
-// must use the same app, because its microvm and snapshot locks only
-// coordinate work that goes through that app.
-type sharedApp struct {
-	ports *ports.Collection
-	app   application.App
+// SharedApp must be the only app in the daemon: its microvm and snapshot locks
+// coordinate only the work that goes through it.
+type SharedApp struct {
+	Ports *ports.Collection
+	App   application.App
 }
 
-type wiring struct {
-	initPorts func(*config.Config, microvm.VolumeCapabilities) (*ports.Collection, error)
-	initApp   func(*config.Config, *ports.Collection) application.App
+type Wiring struct {
+	InitPorts func(*config.Config, microvm.VolumeCapabilities) (*ports.Collection, error)
+	InitApp   func(*config.Config, *ports.Collection) application.App
 }
 
-func defaultWiring() wiring {
-	return wiring{
-		initPorts: inject.InitializePorts,
-		initApp:   inject.InitializeApp,
+func DefaultWiring() Wiring {
+	return Wiring{
+		InitPorts: inject.InitializePorts,
+		InitApp:   inject.InitializeApp,
 	}
 }
 
-func (w wiring) build(cfg *config.Config, volumeCaps microvm.VolumeCapabilities) (*sharedApp, error) {
-	p, err := w.initPorts(cfg, volumeCaps)
+func (w Wiring) Build(cfg *config.Config, volumeCaps microvm.VolumeCapabilities) (*SharedApp, error) {
+	collection, err := w.InitPorts(cfg, volumeCaps)
 	if err != nil {
 		return nil, fmt.Errorf("initialising ports: %w", err)
 	}
 
-	return &sharedApp{ports: p, app: w.initApp(cfg, p)}, nil
+	return &SharedApp{Ports: collection, App: w.InitApp(cfg, collection)}, nil
 }
 
-func needsApp(cfg *config.Config) bool {
+func NeedsApp(cfg *config.Config) bool {
 	return !cfg.DisableAPI || !cfg.DisableReconcile
 }

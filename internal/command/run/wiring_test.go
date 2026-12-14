@@ -1,4 +1,4 @@
-package run
+package run_test
 
 import (
 	"errors"
@@ -9,6 +9,7 @@ import (
 	"github.com/liquidmetal-dev/flintlock/core/application"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/microvm"
+	"github.com/liquidmetal-dev/flintlock/internal/command/run"
 	"github.com/liquidmetal-dev/flintlock/internal/config"
 )
 
@@ -25,13 +26,13 @@ func TestWiringBuild_SharesOneApp(t *testing.T) {
 
 	var appGotPorts *ports.Collection
 
-	w := wiring{
-		initPorts: func(_ *config.Config, _ microvm.VolumeCapabilities) (*ports.Collection, error) {
+	w := run.Wiring{
+		InitPorts: func(_ *config.Config, _ microvm.VolumeCapabilities) (*ports.Collection, error) {
 			portsCalls++
 
 			return builtPorts, nil
 		},
-		initApp: func(_ *config.Config, p *ports.Collection) application.App {
+		InitApp: func(_ *config.Config, p *ports.Collection) application.App {
 			appCalls++
 			appGotPorts = p
 
@@ -39,14 +40,14 @@ func TestWiringBuild_SharesOneApp(t *testing.T) {
 		},
 	}
 
-	shared, err := w.build(&config.Config{}, nil)
+	shared, err := w.Build(&config.Config{}, nil)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(portsCalls).To(Equal(1))
 	g.Expect(appCalls).To(Equal(1))
 	g.Expect(appGotPorts).To(BeIdenticalTo(builtPorts))
-	g.Expect(shared.ports).To(BeIdenticalTo(builtPorts))
-	g.Expect(shared.app).To(BeIdenticalTo(builtApp))
+	g.Expect(shared.Ports).To(BeIdenticalTo(builtPorts))
+	g.Expect(shared.App).To(BeIdenticalTo(builtApp))
 }
 
 func TestWiringBuild_PortsError(t *testing.T) {
@@ -55,18 +56,18 @@ func TestWiringBuild_PortsError(t *testing.T) {
 	errBoom := errors.New("boom")
 	appCalls := 0
 
-	w := wiring{
-		initPorts: func(_ *config.Config, _ microvm.VolumeCapabilities) (*ports.Collection, error) {
+	w := run.Wiring{
+		InitPorts: func(_ *config.Config, _ microvm.VolumeCapabilities) (*ports.Collection, error) {
 			return nil, errBoom
 		},
-		initApp: func(_ *config.Config, _ *ports.Collection) application.App {
+		InitApp: func(_ *config.Config, _ *ports.Collection) application.App {
 			appCalls++
 
 			return &fakeApp{}
 		},
 	}
 
-	shared, err := w.build(&config.Config{}, nil)
+	shared, err := w.Build(&config.Config{}, nil)
 
 	g.Expect(shared).To(BeNil())
 	g.Expect(errors.Is(err, errBoom)).To(BeTrue())
@@ -93,7 +94,7 @@ func TestNeedsApp(t *testing.T) {
 
 			cfg := &config.Config{DisableAPI: tc.disableAPI, DisableReconcile: tc.disableReconcile}
 
-			g.Expect(needsApp(cfg)).To(Equal(tc.expected))
+			g.Expect(run.NeedsApp(cfg)).To(Equal(tc.expected))
 		})
 	}
 }
