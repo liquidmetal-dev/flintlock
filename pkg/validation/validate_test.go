@@ -301,8 +301,6 @@ func TestValidation_DuplicateMountPoint(t *testing.T) {
 }
 
 func TestValidation_RootMountPoint(t *testing.T) {
-	RegisterTestingT(t)
-
 	extraVolume := func(mountPoint string) models.Volume {
 		return models.Volume{
 			ID:         "extra",
@@ -326,6 +324,8 @@ func TestValidation_RootMountPoint(t *testing.T) {
 		{name: "additional volume at slash", extraMount: "/", valid: false, expectedTag: "noRootMountPoint"},
 	}
 
+	val := NewValidator()
+
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			RegisterTestingT(t)
@@ -336,7 +336,7 @@ func TestValidation_RootMountPoint(t *testing.T) {
 				vm.Spec.AdditionalVolumes = models.Volumes{extraVolume(tc.extraMount)}
 			}
 
-			err := NewValidator().ValidateStruct(vm)
+			err := val.ValidateStruct(vm)
 			if tc.valid {
 				Expect(err).ToNot(HaveOccurred())
 
