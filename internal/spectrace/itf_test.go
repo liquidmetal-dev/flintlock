@@ -63,3 +63,13 @@ func TestLoadDirAndDecoders(t *testing.T) {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(pair).To(HaveLen(2))
 }
+
+func TestLoadFile_EmptyStatesRejected(t *testing.T) {
+	RegisterTestingT(t)
+
+	path := filepath.Join(t.TempDir(), "empty.itf.json")
+	Expect(os.WriteFile(path, []byte(`{"vars":["lastAction"],"states":[]}`), 0o600)).To(Succeed())
+
+	_, err := spectrace.LoadFile(path)
+	Expect(err).To(MatchError(spectrace.ErrInvalidITF))
+}

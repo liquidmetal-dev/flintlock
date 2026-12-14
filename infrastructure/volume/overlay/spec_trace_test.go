@@ -318,11 +318,15 @@ func assertOverlayState(t *testing.T, env *testEnv, builder *sharedDigestBuilder
 		wantPresent, err := spectrace.Bool(rec["present"])
 		Expect(err).NotTo(HaveOccurred())
 
-		_, lookupErr := env.svc.index.Lookup(builder.key(keyName))
+		key := builder.key(keyName)
 		if wantPresent {
+			_, lookupErr := env.svc.index.Lookup(key)
 			Expect(lookupErr).NotTo(HaveOccurred(), "step %d index key %s should exist", state.Index, keyName)
 		} else {
-			Expect(lookupErr).To(HaveOccurred(), "step %d index key %s should be absent", state.Index, keyName)
+			linkPath := filepath.Join(env.root, basesDir, bySourceDir, key.ChainID.String(), key.Profile)
+			_, lstatErr := os.Lstat(linkPath)
+			Expect(os.IsNotExist(lstatErr)).To(BeTrue(),
+				"step %d index key %s symlink should be absent (not dangling)", state.Index, keyName)
 		}
 	}
 
@@ -334,13 +338,40 @@ func assertOverlayState(t *testing.T, env *testEnv, builder *sharedDigestBuilder
 		Expect(err).NotTo(HaveOccurred())
 
 		linkPath := filepath.Join(env.svc.volumesDir(vmRef(vm).VMID), baseLinkName)
-		gotDigest, linkErr := env.svc.linkedBase(linkPath)
-		if wantDigest == "" {
-			Expect(linkErr).To(HaveOccurred(), "step %d vm %s link should be absent", state.Index, vm)
-		} else {
-			Expect(linkErr).NotTo(HaveOccurred(), "step %d vm %s link should exist", state.Index, vm)
-			Expect(gotDigest).To(Equal(specBaseDigest(wantDigest)))
-		}
+		assertOverlayBaseLink(t, env.svc, linkPath, wantDigest, state.Index, "vm "+vm)
+	}
+
+	vmRWMap, err := spectrace.Map(state.Values["vmRW"])
+	Expect(err).NotTo(HaveOccurred())
+
+	for vm, raw := range vmRWMap {
+		wantDigest, err := spectrace.String(raw)
+		Expect(err).NotTo(HaveOccurred())
+
+		rwPath := filepath.Join(env.svc.volumesDir(vmRef(vm).VMID), rwDiskName)
+		assertOverlayRWFile(t, rwPath, wantDigest != "", state.Index, "vm "+vm)
+	}
+
+	snapBaseMap, err := spectrace.Map(state.Values["snapBase"])
+	Expect(err).NotTo(HaveOccurred())
+
+	for snap, raw := range snapBaseMap {
+		wantDigest, err := spectrace.String(raw)
+		Expect(err).NotTo(HaveOccurred())
+
+		linkPath := filepath.Join(env.root, snapshotsDir, snap, baseLinkName)
+		assertOverlayBaseLink(t, env.svc, linkPath, wantDigest, state.Index, "snapshot "+snap)
+	}
+
+	snapRWMap, err := spectrace.Map(state.Values["snapRW"])
+	Expect(err).NotTo(HaveOccurred())
+
+	for snap, raw := range snapRWMap {
+		wantDigest, err := spectrace.String(raw)
+		Expect(err).NotTo(HaveOccurred())
+
+		rwPath := filepath.Join(env.root, snapshotsDir, snap, rwDiskName)
+		assertOverlayRWFile(t, rwPath, wantDigest != "", state.Index, "snapshot "+snap)
 	}
 
 	scratchSet, err := spectrace.StringSet(state.Values["scratchFiles"])
@@ -349,4 +380,31 @@ func assertOverlayState(t *testing.T, env *testEnv, builder *sharedDigestBuilder
 	entries, err := os.ReadDir(filepath.Join(env.root, scratchDir))
 	Expect(err).NotTo(HaveOccurred())
 	Expect(entries).To(HaveLen(len(scratchSet)), "step %d scratch entries count mismatch", state.Index)
+}
+
+func assertOverlayBaseLink(t *testing.T, svc *Service, linkPath, wantDigest string, step int, owner string) {
+	t.Helper()
+
+	if wantDigest == "" {
+		_, lstatErr := os.Lstat(linkPath)
+		Expect(os.IsNotExist(lstatErr)).To(BeTrue(),
+			"step %d %s root.base symlink should be absent", step, owner)
+
+		return
+	}
+
+	gotDigest, linkErr := svc.linkedBase(linkPath)
+	Expect(linkErr).NotTo(HaveOccurred(), "step %d %s root.base symlink should exist", step, owner)
+	Expect(gotDigest).To(Equal(specBaseDigest(wantDigest)), "step %d %s root.base target mismatch", step, owner)
+}
+
+func assertOverlayRWFile(t *testing.T, rwPath string, wantPresent bool, step int, owner string) {
+	t.Helper()
+
+	_, statErr := os.Stat(rwPath)
+	if wantPresent {
+		Expect(statErr).NotTo(HaveOccurred(), "step %d %s root.rw should exist", step, owner)
+	} else {
+		Expect(os.IsNotExist(statErr)).To(BeTrue(), "step %d %s root.rw should be absent", step, owner)
+	}
 }

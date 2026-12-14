@@ -162,16 +162,45 @@ func replayLifecycleTrace(t *testing.T, trace *spectrace.Trace) {
 			t.Skip("KNOWN GAP #5 (#1463, specs/KNOWN_GAPS.md): DeleteSnapshot raced ahead of pending restore before AddRef")
 		}
 
-		var nextTag string
-		var nextVal any
-		if i+1 < len(trace.States) {
-			nextTag, nextVal, err = spectrace.Tag(trace.States[i+1].Values["lastAction"])
-			Expect(err).NotTo(HaveOccurred())
-		}
-
-		applyLifecycleAction(t, ctx, h, tag, val, nextTag, nextVal)
+		applyLifecycleAction(t, ctx, h, tag, val, trace.States[i+1:])
 		assertLifecycleState(t, ctx, h, state)
 	}
+}
+
+// captureEndsWithUncertainPause scans forward past intervening independent
+// actions to find whether snapshot s terminates in an uncertain-pause abort.
+func captureEndsWithUncertainPause(t *testing.T, remaining []spectrace.State, snap string) bool {
+	t.Helper()
+
+	for _, st := range remaining {
+		tag, val, err := spectrace.Tag(st.Values["lastAction"])
+		Expect(err).NotTo(HaveOccurred())
+
+		switch tag {
+		case "ActCaptureAbort":
+			pair, err := spectrace.Tuple(val)
+			Expect(err).NotTo(HaveOccurred())
+			ns, err := spectrace.String(pair[0])
+			Expect(err).NotTo(HaveOccurred())
+			uncertain, err := spectrace.Bool(pair[1])
+			Expect(err).NotTo(HaveOccurred())
+
+			if ns == snap {
+				return uncertain
+			}
+		case "ActCaptureComplete":
+			ns, err := spectrace.String(val)
+			Expect(err).NotTo(HaveOccurred())
+
+			if ns == snap {
+				return false
+			}
+		case "ActDaemonCrashAndRecover":
+			return false
+		}
+	}
+
+	return false
 }
 
 func hitsKnownGap5(t *testing.T, tag string, val any, prev *spectrace.State) bool {
@@ -212,8 +241,7 @@ func applyLifecycleAction(
 	h *lifecycleHarness,
 	tag string,
 	val any,
-	nextTag string,
-	nextVal any,
+	remaining []spectrace.State,
 ) {
 	t.Helper()
 
@@ -287,19 +315,7 @@ func applyLifecycleAction(
 		s, err := spectrace.String(val)
 		Expect(err).NotTo(HaveOccurred())
 
-		uncertain := false
-		if nextTag == "ActCaptureAbort" {
-			pair, err := spectrace.Tuple(nextVal)
-			Expect(err).NotTo(HaveOccurred())
-			ns, err := spectrace.String(pair[0])
-			Expect(err).NotTo(HaveOccurred())
-			u, err := spectrace.Bool(pair[1])
-			Expect(err).NotTo(HaveOccurred())
-
-			if ns == s && u {
-				uncertain = true
-			}
-		}
+		uncertain := captureEndsWithUncertainPause(t, remaining, s)
 
 		snapUID := specLifecycleSnapUUIDs[s]
 		snap, err := h.snaps.Get(ctx, models.SnapshotRef{UID: snapUID})
@@ -497,17 +513,49 @@ func assertLifecycleState(t *testing.T, ctx context.Context, h *lifecycleHarness
 		Expect(err).NotTo(HaveOccurred())
 		wantDeleted, err := spectrace.Bool(rec["deleted"])
 		Expect(err).NotTo(HaveOccurred())
+		wantFiles, err := spectrace.Bool(rec["filesPresent"])
+		Expect(err).NotTo(HaveOccurred())
 
 		uid := specLifecycleSnapUUIDs[s]
+		dir := h.snaps.Dir(uid)
 		gotSnap, getErr := h.snaps.Get(ctx, models.SnapshotRef{UID: uid})
 
-		if wantPhase == "SnapAbsent" || wantDeleted {
+		switch {
+		case wantPhase == "SnapAbsent":
 			Expect(coreerrs.IsSnapshotNotFound(getErr)).To(BeTrue(),
 				"step %d snap %s should not be visible, got err=%v", state.Index, s, getErr)
-		} else {
+
+			_, statErr := os.Stat(dir)
+			Expect(os.IsNotExist(statErr)).To(BeTrue(),
+				"step %d snap %s directory should be removed on SnapAbsent", state.Index, s)
+
+		case wantDeleted:
+			Expect(coreerrs.IsSnapshotNotFound(getErr)).To(BeTrue(),
+				"step %d snap %s should not be visible while deleted, got err=%v", state.Index, s, getErr)
+
+			_, statErr := os.Stat(dir)
+			Expect(statErr).NotTo(HaveOccurred(),
+				"step %d snap %s deleted directory should still be retained on disk", state.Index, s)
+			assertSnapFilesPresent(t, dir, wantFiles, state.Index, s)
+
+		default:
 			Expect(getErr).NotTo(HaveOccurred(), "step %d snap %s should exist", state.Index, s)
 			Expect(gotSnap.Status.Phase).To(Equal(mapLifecycleSnapPhase(t, wantPhase)),
 				"step %d snap %s phase mismatch", state.Index, s)
+			assertSnapFilesPresent(t, dir, wantFiles, state.Index, s)
+		}
+	}
+}
+
+func assertSnapFilesPresent(t *testing.T, dir string, want bool, step int, snap string) {
+	t.Helper()
+
+	for _, name := range []string{models.SnapshotVMStateFile, models.SnapshotMemoryFile} {
+		_, err := os.Stat(filepath.Join(dir, name))
+		if want {
+			Expect(err).NotTo(HaveOccurred(), "step %d snap %s expected %s to exist", step, snap, name)
+		} else {
+			Expect(os.IsNotExist(err)).To(BeTrue(), "step %d snap %s expected %s not to exist", step, snap, name)
 		}
 	}
 }

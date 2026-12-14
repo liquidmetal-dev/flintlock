@@ -47,6 +47,10 @@ func LoadFile(path string) (*Trace, error) {
 		return nil, fmt.Errorf("decoding trace %s: %w", path, err)
 	}
 
+	if len(raw.States) == 0 {
+		return nil, fmt.Errorf("%w: trace %s has no states", ErrInvalidITF, path)
+	}
+
 	states := make([]State, 0, len(raw.States))
 
 	for idx, rawState := range raw.States {
