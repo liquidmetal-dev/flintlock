@@ -27,7 +27,8 @@ const (
 )
 
 func TestApp_CreateMicroVM(t *testing.T) {
-	frozenTime := time.Now
+	now := time.Now()
+	frozenTime := func() time.Time { return now }
 
 	testCases := []struct {
 		name         string
@@ -256,7 +257,8 @@ func TestApp_CreateMicroVM(t *testing.T) {
 }
 
 func TestApp_DeleteMicroVM(t *testing.T) {
-	frozenTime := time.Now
+	now := time.Now()
+	frozenTime := func() time.Time { return now }
 
 	testCases := []struct {
 		name        string
@@ -370,7 +372,8 @@ func TestApp_DeleteMicroVM(t *testing.T) {
 }
 
 func TestApp_GetMicroVM(t *testing.T) {
-	frozenTime := time.Now
+	now := time.Now()
+	frozenTime := func() time.Time { return now }
 
 	tt := []struct {
 		name        string
@@ -479,7 +482,8 @@ func TestApp_GetMicroVM(t *testing.T) {
 }
 
 func TestApp_GetAllMicroVM(t *testing.T) {
-	frozenTime := time.Now
+	now := time.Now()
+	frozenTime := func() time.Time { return now }
 
 	tt := []struct {
 		name        string
