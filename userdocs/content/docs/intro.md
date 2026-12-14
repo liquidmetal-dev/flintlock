@@ -27,7 +27,8 @@ by:
 
 Using API requests (via [gRPC][proto] or <a href="/flintlock-api" target="_blank">HTTP</a>):
 
-- Create, get, list and delete microVMs
+- Create, get, list, pause, resume and delete microVMs
+- Snapshot, restore and clone microVMs on a host (with overlay root volumes)
 - Run microVMs with Firecracker or Cloud Hypervisor, chosen per microVM
 - Configure microVM metadata via cloud-init, ignition etc
 - Use OCI images for microVM volumes, kernel and initrd

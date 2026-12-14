@@ -34,6 +34,25 @@ func TestValidation_ReservedMACOnMetadataInterface(t *testing.T) {
 	Expect(NewValidator().ValidateStruct(vm)).To(Succeed())
 }
 
+func TestValidation_MemoryMinimum(t *testing.T) {
+	RegisterTestingT(t)
+	val := NewValidator()
+
+	vm := basicMicroVM
+	vm.Spec.MemoryInMb = 128
+	Expect(val.ValidateStruct(vm)).To(Succeed())
+
+	vm.Spec.MemoryInMb = 127
+	err := val.ValidateStruct(vm)
+	Expect(err).To(HaveOccurred())
+
+	var valErrors validator.ValidationErrors
+	Expect(errors.As(err, &valErrors)).To(BeTrue())
+	Expect(valErrors).To(HaveLen(1))
+	Expect(valErrors[0].Tag()).To(Equal("gte"))
+	Expect(valErrors[0].Field()).To(Equal("MemoryInMb"))
+}
+
 func TestValidation_Valid_CPUConfig(t *testing.T) {
 	RegisterTestingT(t)
 	val := NewValidator()
@@ -282,6 +301,32 @@ func TestValidation_ReadOnlyVirtioFS(t *testing.T) {
 			Expect(valErrors[0].Tag()).To(Equal("noReadOnlyVirtioFS"))
 		})
 	}
+}
+
+func TestValidation_DuplicateMountPoint(t *testing.T) {
+	RegisterTestingT(t)
+
+	volume := func(id string) models.Volume {
+		return models.Volume{
+			ID:         id,
+			MountPoint: "/data",
+			Source: models.VolumeSource{
+				Container: &models.ContainerVolumeSource{Image: "docker.io/library/ubuntu:latest"},
+			},
+		}
+	}
+
+	vm := basicMicroVM
+	vm.Spec.AdditionalVolumes = models.Volumes{volume("data1"), volume("data2")}
+
+	err := NewValidator().ValidateStruct(vm)
+	Expect(err).To(HaveOccurred())
+
+	var valErrors validator.ValidationErrors
+
+	Expect(errors.As(err, &valErrors)).To(BeTrue())
+	Expect(valErrors).To(HaveLen(1))
+	Expect(valErrors[0].Tag()).To(Equal("uniqueMountPoints"))
 }
 
 var basicMicroVM = models.MicroVM{

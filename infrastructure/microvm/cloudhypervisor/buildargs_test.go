@@ -92,6 +92,46 @@ func TestBuildArgs_CPUFeaturesUnrecognisedIgnored(t *testing.T) {
 	g.Expect(strings.Join(args, " ")).NotTo(g.ContainSubstring("features"))
 }
 
+func TestBuildArgs_BalloonFreePageReporting(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	p, _, state := newTestProvider(t)
+
+	vm := vmForArgs(t, false)
+	vm.Spec.Balloon = &models.Balloon{FreePageReporting: true}
+
+	args, err := p.buildArgs(vm, state, nil)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(strings.Join(args, " ")).To(g.ContainSubstring(
+		"--balloon size=0,deflate_on_oom=on,free_page_reporting=on"))
+}
+
+func TestBuildArgs_BalloonNoFreePageReporting(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	p, _, state := newTestProvider(t)
+
+	vm := vmForArgs(t, false)
+	vm.Spec.Balloon = &models.Balloon{}
+
+	args, err := p.buildArgs(vm, state, nil)
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	joined := strings.Join(args, " ")
+	g.Expect(joined).To(g.ContainSubstring("--balloon size=0,deflate_on_oom=on"))
+	g.Expect(joined).NotTo(g.ContainSubstring("free_page_reporting"))
+}
+
+func TestBuildArgs_NoBalloon(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	p, _, state := newTestProvider(t)
+
+	args, err := p.buildArgs(vmForArgs(t, false), state, nil)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(strings.Join(args, " ")).NotTo(g.ContainSubstring("--balloon"))
+}
+
 func TestBuildArgs_CPUConfigNil(t *testing.T) {
 	g.RegisterTestingT(t)
 
@@ -174,10 +214,10 @@ func TestBuildArgs_DisksInGuestOrder(t *testing.T) {
 
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(optionValues(args, "--disk")).To(g.Equal([]string{
-		"path=/root.img",
-		fmt.Sprintf("path=%s,readonly=on", state.CloudInitImage()),
-		"path=/data.img",
-		"path=/logs.img",
+		"path=/root.img,image_type=raw",
+		fmt.Sprintf("path=%s,image_type=raw,readonly=on", state.CloudInitImage()),
+		"path=/data.img,image_type=raw",
+		"path=/logs.img,image_type=raw",
 	}))
 }
 
@@ -198,9 +238,9 @@ func TestBuildArgs_DisksStayTogether(t *testing.T) {
 
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(optionValues(args, "--disk")).To(g.Equal([]string{
-		"path=/root.img",
-		fmt.Sprintf("path=%s,readonly=on", state.CloudInitImage()),
-		"path=/data.img",
+		"path=/root.img,image_type=raw",
+		fmt.Sprintf("path=%s,image_type=raw,readonly=on", state.CloudInitImage()),
+		"path=/data.img,image_type=raw",
 	}))
 	// The guest mounts the share by the tag, so the cloud-init mount step
 	// relies on it.
@@ -312,10 +352,10 @@ func TestBuildArgs_ReadOnlyVolumes(t *testing.T) {
 
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(optionValues(args, "--disk")).To(g.Equal([]string{
-		"path=/root.img,readonly=on",
-		fmt.Sprintf("path=%s,readonly=on", state.CloudInitImage()),
-		"path=/data.img",
-		"path=/logs.img,readonly=on",
+		"path=/root.img,image_type=raw,readonly=on",
+		fmt.Sprintf("path=%s,image_type=raw,readonly=on", state.CloudInitImage()),
+		"path=/data.img,image_type=raw",
+		"path=/logs.img,image_type=raw,readonly=on",
 	}))
 }
 
@@ -427,10 +467,10 @@ func TestBuildArgs_OverlayDisksInGuestOrder(t *testing.T) {
 
 	g.Expect(err).NotTo(g.HaveOccurred())
 	g.Expect(optionValues(args, "--disk")).To(g.Equal([]string{
-		"path=/state/bases/abc.img,readonly=on",
-		"path=/state/volumes/root.rw",
-		fmt.Sprintf("path=%s,readonly=on", state.CloudInitImage()),
-		"path=/data.img",
+		"path=/state/bases/abc.img,image_type=raw,readonly=on",
+		"path=/state/volumes/root.rw,image_type=raw",
+		fmt.Sprintf("path=%s,image_type=raw,readonly=on", state.CloudInitImage()),
+		"path=/data.img,image_type=raw",
 	}))
 }
 

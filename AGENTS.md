@@ -19,6 +19,7 @@ Key directories:
 - `api/` — protobuf/gRPC definitions
 - `client/` — generated/consumer client code
 - `test/` — e2e and integration tests
+- `specs/` — Quint formal specifications for concurrency, lifecycle, and crash-recovery protocols
 - `userdocs/` — documentation site (Hugo + Hextra; content in `userdocs/content/`)
 - `hack/` — scripts and build tooling
 
@@ -48,10 +49,29 @@ Run from the repo root:
 - `make lint` — run golangci-lint (config in `.golangci.yml`)
 - `make generate` — regenerate mocks, protobuf, and DI wiring; run this after
   changing anything under `api/` or any mocked interface
+- `make check-specs` — typecheck, test, and simulate the Quint formal
+  specifications under `specs/`
+- `make generate-spec-traces` — regenerate deterministic ITF traces for Go
+  conformance tests (`TestSpecTrace`)
 - `make test-e2e` — e2e tests (require KVM, Firecracker and Cloud Hypervisor;
   normally CI only)
 
 Every commit must be compilable with `make test` passing.
+
+## Formal specifications
+
+Quint formal specifications live under `specs/` and model target invariants for
+`flintlock`'s concurrent and crash-recoverable protocols (see `specs/README.md`
+and `specs/KNOWN_GAPS.md`). Whenever a change alters state transitions,
+locking, crash recovery, or GC logic in:
+
+- `core/application/`, `core/steps/snapshot/`, `infrastructure/controllers/` (`specs/lifecycle/`)
+- `infrastructure/volume/overlay/` (`specs/overlay/`)
+- `infrastructure/snapshot/local/` (`specs/snapshot_store/`)
+
+Read the matching `.qnt` spec and `specs/KNOWN_GAPS.md` first, update the spec
+(and regenerate traces via `make generate-spec-traces` when actions or state
+change), and run `make check-specs` alongside `make test`.
 
 ## API and client changes
 

@@ -31,6 +31,19 @@ const (
 	ShareMarkerFile   = "flintlock-e2e-share"
 	shareMarkerFormat = "flintlock-e2e share ok %s/%s"
 
+	// VendorDataTriesMarker starts the line which the guest of a microvm that
+	// reads the metadata service writes to its console, see
+	// vendorDataTriesCommand.
+	VendorDataTriesMarker = "flintlock-e2e vendor-data"
+
+	// MetadataInterfaceMarker starts the line which MetadataInterfaceStateCommand
+	// writes to the console of the guest.
+	MetadataInterfaceMarker = "flintlock-e2e metadata-interface"
+
+	// BalloonMarker starts the lines which BalloonStateCommand and
+	// BalloonFillCommand write to the console of the guest.
+	BalloonMarker = "flintlock-e2e balloon"
+
 	diagnosticLines = 40
 )
 
@@ -185,8 +198,46 @@ func ConsoleLine(stateDir string, provider Provider, texts ...string) (string, e
 	return lineWith(filepath.Join(stateDir, provider.ConsoleFile), "the console of the guest", texts)
 }
 
+// VendorDataTries returns how many times the guest of a microvm tried to read
+// its vendor-data from the metadata service, and how many of the tries
+// succeeded, from the line which vendorDataTriesCommand writes to the console.
+func VendorDataTries(stateDir string, provider Provider) (int, int, error) {
+	line, err := ConsoleLine(stateDir, provider, VendorDataTriesMarker+" tries=")
+	if err != nil {
+		return 0, 0, err
+	}
+
+	var tries, ok int
+
+	text := line[strings.Index(strings.ToLower(line), VendorDataTriesMarker):]
+	if _, err := fmt.Sscanf(text, VendorDataTriesMarker+" tries=%d ok=%d", &tries, &ok); err != nil {
+		return 0, 0, fmt.Errorf("parsing the vendor-data line %q: %w", line, err)
+	}
+
+	return tries, ok, nil
+}
+
 // VMMErrorLine returns the line of the stderr of the VMM of a microvm which
 // has all of the texts, in any case. It is an error if there is no such line.
+// MetadataInterfaceState returns the systemd-networkd setup state and the IPv4
+// address of the metadata interface, from the line that
+// MetadataInterfaceStateCommand writes to the console of the guest.
+func MetadataInterfaceState(stateDir string, provider Provider) (string, string, error) {
+	line, err := ConsoleLine(stateDir, provider, MetadataInterfaceMarker+" setup=")
+	if err != nil {
+		return "", "", err
+	}
+
+	var setup, address string
+
+	_, text, _ := strings.Cut(line, MetadataInterfaceMarker)
+	if _, err := fmt.Sscanf(text, " setup=%s address=%s", &setup, &address); err != nil {
+		return "", "", fmt.Errorf("parsing the metadata interface line %q: %w", line, err)
+	}
+
+	return setup, address, nil
+}
+
 func VMMErrorLine(stateDir string, provider Provider, texts ...string) (string, error) {
 	return lineWith(filepath.Join(stateDir, provider.StderrFile), "the stderr of the VMM", texts)
 }
@@ -354,4 +405,55 @@ func Tail(content []byte, lines int) []string {
 	}
 
 	return all
+}
+
+// BalloonState returns the virtio device that the guest's balloon driver has
+// bound, and whether the device and the driver agreed on free page
+// reporting, from the line which BalloonStateCommand writes to the console.
+// The device is "none" if the driver bound no device.
+func BalloonState(stateDir string, provider Provider) (string, bool, error) {
+	line, err := ConsoleLine(stateDir, provider, BalloonMarker+" device=")
+	if err != nil {
+		return "", false, err
+	}
+
+	var device, reporting string
+
+	_, text, _ := strings.Cut(line, BalloonMarker)
+	if _, err := fmt.Sscanf(text, " device=%s reporting=%s", &device, &reporting); err != nil {
+		return "", false, fmt.Errorf("parsing the balloon line %q: %w", line, err)
+	}
+
+	return device, reporting == "1", nil
+}
+
+// VMMRSSMiB returns the resident set size of the process pid, in MiB, from
+// the VmRSS line of /proc/<pid>/status.
+func VMMRSSMiB(pid int) (int, error) {
+	return rssMiB(fmt.Sprintf("/proc/%d/status", pid))
+}
+
+// kibPerMiB is the number of KiB in a MiB.
+const kibPerMiB = 1024
+
+func rssMiB(statusFile string) (int, error) {
+	content, err := os.ReadFile(statusFile)
+	if err != nil {
+		return 0, fmt.Errorf("reading %s: %w", statusFile, err)
+	}
+
+	for _, line := range strings.Split(string(content), "\n") {
+		if !strings.HasPrefix(line, "VmRSS:") {
+			continue
+		}
+
+		var kib int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(line, "VmRSS:"), "%d kB", &kib); err != nil {
+			return 0, fmt.Errorf("parsing %q of %s: %w", line, statusFile, err)
+		}
+
+		return kib / kibPerMiB, nil
+	}
+
+	return 0, fmt.Errorf("%s has no VmRSS line", statusFile)
 }

@@ -14,6 +14,8 @@ import (
 	"github.com/liquidmetal-dev/flintlock/pkg/defaults"
 )
 
+const apiSocketFileName = "firecracker.sock"
+
 type State interface {
 	Root() string
 	SocketRoot() string
@@ -27,7 +29,10 @@ type State interface {
 	StdoutPath() string
 	StderrPath() string
 	VSockPath() string
+	RelativeVSockPath() string
+	SocketLinkPath() string
 	legacyVSockPath() string
+	APISockPath() string
 
 	ConfigPath() string
 	Config() (VmmConfig, error)
@@ -88,10 +93,34 @@ func (s *fsState) VSockPath() string {
 	return s.socketRoot + "/" + defaults.GuestAgentVsockName
 }
 
+// socketLinkName is the name of the link in the state directory that points to
+// the socket directory of the microvm.
+const socketLinkName = "sock"
+
+// SocketLinkPath returns the path of the link in the state directory that
+// points to the socket directory of the microvm.
+func (s *fsState) SocketLinkPath() string {
+	return s.stateRoot + "/" + socketLinkName
+}
+
+// RelativeVSockPath returns the vsock socket path for the Firecracker
+// configuration. It is relative to the working directory of the process (the
+// state directory) and goes through the link at SocketLinkPath, so the socket
+// file is still at VSockPath. Firecracker keeps this path in a snapshot, so a
+// microvm restored in another state directory binds its own socket.
+func (s *fsState) RelativeVSockPath() string {
+	return socketLinkName + "/" + defaults.GuestAgentVsockName
+}
+
 // legacyVSockPath is where the vsock socket lived before sockets moved out of the state dir.
 // Legacy fallback for #1226, to be removed in the next minor release.
 func (s *fsState) legacyVSockPath() string {
 	return s.stateRoot + "/" + defaults.GuestAgentVsockName
+}
+
+// APISockPath is the path of the Firecracker API socket.
+func (s *fsState) APISockPath() string {
+	return s.socketRoot + "/" + apiSocketFileName
 }
 
 func (s *fsState) SetPid(pid int) error {
@@ -123,13 +152,23 @@ func (s *fsState) SetConfig(cfg *VmmConfig) error {
 }
 
 func (s *fsState) SetMetadata(meta *Metadata) error {
+	err := s.writeToFileAsJSON(decodeMetadata(meta.Latest), s.MetadataPath())
+	if err != nil {
+		return fmt.Errorf("firecracker metadata: %w", err)
+	}
+
+	return nil
+}
+
+// decodeMetadata returns the MMDS data for the metadata of a microvm spec. It
+// base64 decodes each value. A value that does not decode is kept as it is,
+// in case it came without base64 encoding.
+func decodeMetadata(latest map[string]string) *Metadata {
 	decoded := &Metadata{
 		Latest: map[string]string{},
 	}
 
-	// Try to base64 decode values, if we can't decode, use them at they are,
-	// in case we got them without base64 encoding.
-	for key, value := range meta.Latest {
+	for key, value := range latest {
 		decodedValue, err := base64.StdEncoding.DecodeString(value)
 		if err != nil {
 			decoded.Latest[key] = value
@@ -138,18 +177,13 @@ func (s *fsState) SetMetadata(meta *Metadata) error {
 		}
 	}
 
-	err := s.writeToFileAsJSON(decoded, s.MetadataPath())
-	if err != nil {
-		return fmt.Errorf("firecracker metadata: %w", err)
-	}
-
-	return nil
+	return decoded
 }
 
 func (s *fsState) Metadata() (Metadata, error) {
 	meta := Metadata{}
 
-	err := s.readJSONFile(&meta, s.ConfigPath())
+	err := s.readJSONFile(&meta, s.MetadataPath())
 	if err != nil {
 		return Metadata{}, fmt.Errorf("firecracker metadata: %w", err)
 	}
@@ -166,6 +200,8 @@ func (s *fsState) readJSONFile(cfg interface{}, inputFile string) error {
 	if err != nil {
 		return fmt.Errorf("opening file %s: %w", inputFile, err)
 	}
+
+	defer file.Close()
 
 	data, err := io.ReadAll(file)
 	if err != nil {

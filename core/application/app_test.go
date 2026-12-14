@@ -27,7 +27,8 @@ const (
 )
 
 func TestApp_CreateMicroVM(t *testing.T) {
-	frozenTime := time.Now
+	now := time.Now()
+	frozenTime := func() time.Time { return now }
 
 	testCases := []struct {
 		name         string
@@ -69,9 +70,7 @@ func TestApp_CreateMicroVM(t *testing.T) {
 				rm.Get(
 					gomock.AssignableToTypeOf(context.Background()),
 					gomock.Eq(ports.RepositoryGetOptions{
-						Name:      "id1234",
-						Namespace: defaults.MicroVMNamespace,
-						UID:       testUID,
+						UID: testUID,
 					}),
 				).Return(nil, nil)
 
@@ -109,9 +108,7 @@ func TestApp_CreateMicroVM(t *testing.T) {
 				rm.Get(
 					gomock.AssignableToTypeOf(context.Background()),
 					gomock.Eq(ports.RepositoryGetOptions{
-						Name:      "id1234",
-						Namespace: "default",
-						UID:       testUID,
+						UID: testUID,
 					}),
 				).Return(
 					nil,
@@ -151,9 +148,7 @@ func TestApp_CreateMicroVM(t *testing.T) {
 				rm.Get(
 					gomock.AssignableToTypeOf(context.Background()),
 					gomock.Eq(ports.RepositoryGetOptions{
-						Name:      "id1234",
-						Namespace: "default",
-						UID:       testUID,
+						UID: testUID,
 					}),
 				).Return(
 					createTestSpec("id1234", "default", testUID),
@@ -171,9 +166,7 @@ func TestApp_CreateMicroVM(t *testing.T) {
 				rm.Get(
 					gomock.AssignableToTypeOf(context.Background()),
 					gomock.Eq(ports.RepositoryGetOptions{
-						Name:      "id1234",
-						Namespace: "default",
-						UID:       testUID,
+						UID: testUID,
 					}),
 				).Return(
 					nil,
@@ -222,9 +215,7 @@ func TestApp_CreateMicroVM(t *testing.T) {
 				rm.Get(
 					gomock.AssignableToTypeOf(context.Background()),
 					gomock.Eq(ports.RepositoryGetOptions{
-						Name:      "id1234",
-						Namespace: "default",
-						UID:       testUID,
+						UID: testUID,
 					}),
 				).Return(nil, nil)
 			},
@@ -274,7 +265,8 @@ func TestApp_CreateMicroVM(t *testing.T) {
 }
 
 func TestApp_DeleteMicroVM(t *testing.T) {
-	frozenTime := time.Now
+	now := time.Now()
+	frozenTime := func() time.Time { return now }
 
 	testCases := []struct {
 		name        string
@@ -388,7 +380,8 @@ func TestApp_DeleteMicroVM(t *testing.T) {
 }
 
 func TestApp_GetMicroVM(t *testing.T) {
-	frozenTime := time.Now
+	now := time.Now()
+	frozenTime := func() time.Time { return now }
 
 	tt := []struct {
 		name        string
@@ -497,7 +490,8 @@ func TestApp_GetMicroVM(t *testing.T) {
 }
 
 func TestApp_GetAllMicroVM(t *testing.T) {
-	frozenTime := time.Now
+	now := time.Now()
+	frozenTime := func() time.Time { return now }
 
 	tt := []struct {
 		name        string

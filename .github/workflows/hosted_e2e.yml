@@ -14,7 +14,7 @@ on:
       cloud_hypervisor_version:
         description: "Cloud Hypervisor release tag to install"
         required: false
-        default: "v48.0"
+        default: "v54.1"
       containerd_version:
         description: "containerd release tag to install"
         required: false
@@ -44,7 +44,7 @@ jobs:
           ref: ${{ github.event.inputs.ref }}
           persist-credentials: false
 
-      - uses: jdx/mise-action@f5be966e4a917d54244728e6a5fdcd1d93a35e6c # v5.2.6
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
 
       - name: Install host dependencies
         run: |
@@ -106,13 +106,14 @@ jobs:
       - name: Install Firecracker
         env:
           FIRECRACKER: ${{ github.event.inputs.firecracker_version || 'v1.16.1' }}
-        run: sudo -E ./hack/scripts/provision.sh firecracker
+        # sudo on the runner ignores -E, so the version is given with env.
+        run: sudo env "FIRECRACKER=${FIRECRACKER}" ./hack/scripts/provision.sh firecracker
 
       - name: Install Cloud Hypervisor
         env:
-          CLOUD_HYPERVISOR: ${{ github.event.inputs.cloud_hypervisor_version || 'v48.0' }}
+          CLOUD_HYPERVISOR: ${{ github.event.inputs.cloud_hypervisor_version || 'v54.1' }}
         run: |
-          sudo -E ./hack/scripts/provision.sh cloudhypervisor
+          sudo env "CLOUD_HYPERVISOR=${CLOUD_HYPERVISOR}" ./hack/scripts/provision.sh cloudhypervisor
 
           command -v cloud-hypervisor-static
           cloud-hypervisor-static --version
@@ -246,16 +247,42 @@ jobs:
       - name: Run e2e tests
         env:
           ARTEFACTS_DIR: ${{ runner.temp }}/e2e-artefacts
+          E2E_LOG: ${{ runner.temp }}/e2e.log
           OVERLAY_INITRD_IMAGE: 127.0.0.1:5000/flintlock-overlay-init:e2e
         run: |
           # flintlockd removes the state directory of a MicroVM when the MicroVM
           # is deleted, so the tests save the files of it before they delete one.
-          # The overlay boot test is skipped without the initrd image.
+          # The overlay boot and the snapshot restore tests are skipped without
+          # the initrd image.
+          set -o pipefail
           sudo env \
             "PATH=$PATH" \
             "GOCACHE=/tmp/go-cache" \
             "GOMODCACHE=/tmp/go-mod" \
-            make test-e2e E2E_ARGS="-artefacts.dir=${ARTEFACTS_DIR} -overlay.initrd.image=${OVERLAY_INITRD_IMAGE}"
+            make test-e2e E2E_ARGS="-artefacts.dir=${ARTEFACTS_DIR} -overlay.initrd.image=${OVERLAY_INITRD_IMAGE}" \
+            2>&1 | tee "${E2E_LOG}"
+
+      - name: Publish e2e timing summary
+        if: always()
+        env:
+          E2E_LOG: ${{ runner.temp }}/e2e.log
+        run: |
+          if [[ ! -f "${E2E_LOG}" ]]; then
+            exit 0
+          fi
+
+          timings="$(grep -F 'TEST TIMING: |' "${E2E_LOG}" | sed 's/.*TEST TIMING: //' || true)"
+          if [[ -z "${timings}" ]]; then
+            exit 0
+          fi
+
+          {
+            echo "## MicroVM Readiness & Restore Timings"
+            echo ""
+            echo "| Provider | Operation | VMM Running | Ready | First Exec | Notes |"
+            echo "| --- | --- | ---: | ---: | ---: | --- |"
+            printf '%s\n' "${timings}"
+          } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Save the state of the MicroVMs which were left behind
         if: always()
@@ -280,6 +307,25 @@ jobs:
             fi
           else
             echo "${STATE_DIR} does not exist."
+          fi
+
+          # A snapshot is not in the state directory of a MicroVM. Its memory,
+          # its VMM state and its disk are large, so only its JSON files are
+          # saved.
+          snapshots_dir="${STATE_DIR%/vm}/snapshots"
+          left_behind_snapshots="${ARTEFACTS_DIR}/left-behind-snapshots"
+
+          if sudo test -d "${snapshots_dir}"; then
+            echo "The files of ${snapshots_dir}:"
+            sudo ls -laR "${snapshots_dir}"
+
+            files="$(sudo find "${snapshots_dir}" -type f -name '*.json' | wc -l)"
+
+            if [[ "${files}" -gt 0 ]]; then
+              sudo mkdir -p "${left_behind_snapshots}"
+              sudo sh -c 'cd "$1" && find . -type f -name "*.json" -exec cp --parents -t "$2" {} +' \
+                sh "${snapshots_dir}" "${left_behind_snapshots}"
+            fi
           fi
 
           # The bases and the templates of the overlay roots are kept when a

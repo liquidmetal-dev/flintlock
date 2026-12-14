@@ -8,6 +8,7 @@ import (
 
 type Collection struct {
 	Repo              MicroVMRepository
+	SnapshotRepo      SnapshotRepository
 	MicrovmProviders  map[string]MicroVMService
 	EventService      EventService
 	IdentifierService IDService
@@ -18,4 +19,6 @@ type Collection struct {
 	Clock             func() time.Time
 	VirtioFSService   VirtioFSService
 	VolumeService     VolumeService
+	HostInfoService   HostInfoService
+	GuestAgent        GuestAgentService
 }

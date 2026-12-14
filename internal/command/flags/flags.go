@@ -41,6 +41,10 @@ const (
 	overlayRWSizeMBFlag       = "overlay-rw-size-mb"
 	overlayBaseRetentionFlag  = "overlay-base-retention"
 	overlayInitrdImageFlag    = "overlay-initrd-image"
+	snapshotMaxPauseFlag      = "snapshot-max-pause"
+	snapshotMaxConcurrentFlag = "snapshot-max-concurrent"
+
+	firecrackerMetadataKernelIPFlag = "firecracker-metadata-kernel-ip"
 )
 
 // AddGRPCServerFlagsToCommand will add gRPC server flags to the supplied command.
@@ -64,6 +68,16 @@ func AddGRPCServerFlagsToCommand(cmd *cobra.Command, cfg *config.Config) {
 		"resync-period",
 		defaults.ResyncPeriod,
 		"Reconcile the specs to resynchronise them based on this period.")
+
+	cmd.Flags().DurationVar(&cfg.VMMStartTimeout,
+		"vmm-start-timeout",
+		defaults.VMMStartTimeout,
+		"How long to wait for the VMM of a microvm to run.")
+
+	cmd.Flags().DurationVar(&cfg.GuestAgentReadyTimeout,
+		"guest-agent-ready-timeout",
+		defaults.GuestAgentReadyTimeout,
+		"How long to wait for the guest-agent of a microvm to answer a ping.")
 
 	cmd.Flags().DurationVar(&cfg.DeleteVMTimeout,
 		"deleteMicroVM-timeout",
@@ -240,6 +254,10 @@ func addFirecrackerFlagsToCommand(cmd *cobra.Command, cfg *config.Config) {
 		firecrackerDetachFlag,
 		defaults.FirecrackerDetach,
 		"If true the child firecracker processes will be detached from the parent flintlock process.")
+	cmd.Flags().BoolVar(&cfg.FirecrackerMetadataKernelIP,
+		firecrackerMetadataKernelIPFlag,
+		defaults.FirecrackerMetadataKernelIP,
+		"If true the guest kernel configures the metadata interface with the ip= parameter, which needs CONFIG_IP_PNP in the guest kernel. This removes the guest wait for IPv4 address conflict detection (about 6s, twice per boot). If false the metadata interface is in the network-config. The default will change to true in a future release.")
 }
 
 func addCloudHypervisorFlagsToCommand(cmd *cobra.Command, cfg *config.Config) {
@@ -276,4 +294,18 @@ func AddOverlayFlagsToCommand(cmd *cobra.Command, cfg *config.Config) {
 		"",
 		"The OCI image of the initrd that boots an overlay root. "+
 			"When empty, a release build uses the initrd published for its own version.")
+}
+
+// AddSnapshotFlagsToCommand will add the snapshot flags to the supplied command.
+func AddSnapshotFlagsToCommand(cmd *cobra.Command, cfg *config.Config) {
+	cmd.Flags().DurationVar(&cfg.SnapshotMaxPause,
+		snapshotMaxPauseFlag,
+		defaults.SnapshotMaxPause,
+		"The longest time a snapshot capture keeps the source microvm paused. "+
+			"A capture that would take longer is aborted and the source microvm resumed.")
+
+	cmd.Flags().IntVar(&cfg.SnapshotMaxConcurrent,
+		snapshotMaxConcurrentFlag,
+		defaults.SnapshotMaxConcurrent,
+		"The largest number of snapshot captures that run at a time.")
 }

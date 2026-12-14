@@ -63,6 +63,37 @@ func TestConvert_CPUConfigNil(t *testing.T) {
 	g.Expect(back.CpuConfig).To(g.BeNil())
 }
 
+func TestConvert_Balloon(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	spec := &types.MicroVMSpec{
+		Id:        "test",
+		Namespace: "ns",
+		Balloon:   &types.Balloon{FreePageReporting: true},
+	}
+
+	model, err := convertMicroVMToModel(spec)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(model.Spec.Balloon).To(g.Equal(&models.Balloon{FreePageReporting: true}))
+
+	back := convertModelToMicroVMSpec(model)
+	g.Expect(back.Balloon).NotTo(g.BeNil())
+	g.Expect(back.Balloon.FreePageReporting).To(g.BeTrue())
+}
+
+func TestConvert_BalloonNil(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	spec := &types.MicroVMSpec{Id: "test", Namespace: "ns"}
+
+	model, err := convertMicroVMToModel(spec)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(model.Spec.Balloon).To(g.BeNil())
+
+	back := convertModelToMicroVMSpec(model)
+	g.Expect(back.Balloon).To(g.BeNil())
+}
+
 func TestConvert_StatusVsockPath(t *testing.T) {
 	g.RegisterTestingT(t)
 
@@ -181,4 +212,26 @@ func TestConvert_VolumeRoundTrip(t *testing.T) {
 	g.Expect(back.AdditionalVolumes).To(g.HaveLen(1))
 	g.Expect(back.AdditionalVolumes[0].MountPoint).To(g.HaveValue(g.Equal(mountPoint)))
 	g.Expect(back.AdditionalVolumes[0].Source.VirtiofsSource).To(g.HaveValue(g.Equal(sharePath)))
+}
+
+func TestConvert_StatusState(t *testing.T) {
+	tt := []struct {
+		state models.MicroVMState
+		want  types.MicroVMStatus_MicroVMState
+	}{
+		{state: models.PendingState, want: types.MicroVMStatus_PENDING},
+		{state: models.CreatedState, want: types.MicroVMStatus_CREATED},
+		{state: models.FailedState, want: types.MicroVMStatus_FAILED},
+		{state: models.DeletingState, want: types.MicroVMStatus_DELETING},
+		{state: models.PausedState, want: types.MicroVMStatus_PAUSED},
+	}
+
+	for _, tc := range tt {
+		t.Run(string(tc.state), func(t *testing.T) {
+			g.RegisterTestingT(t)
+
+			status := convertModelToMicroVMStatus(&models.MicroVM{Status: models.MicroVMStatus{State: tc.state}})
+			g.Expect(status.GetState()).To(g.Equal(tc.want))
+		})
+	}
 }

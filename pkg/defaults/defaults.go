@@ -31,6 +31,11 @@ const (
 	// processes should be run detached.
 	FirecrackerDetach = true
 
+	// FirecrackerMetadataKernelIP is the default for the flag that makes the guest
+	// kernel configure the metadata interface with the ip= parameter. It is opt-in
+	// until operators have had notice that the default will change.
+	FirecrackerMetadataKernelIP = false
+
 	// CloudHypervisorBin is the name of the Cloud Hypervisor binary.
 	CloudHypervisorBin = "cloud-hypervisor-static"
 
@@ -87,8 +92,30 @@ const (
 	// TopicMicroVMEvents is the topic name to use for microvm events.
 	TopicMicroVMEvents = "/microvm"
 
+	// TopicSnapshotEvents is the topic name to use for snapshot events.
+	TopicSnapshotEvents = "/snapshot"
+
 	// MicroVMNamespace is the default namespace to use for microvms.
 	MicroVMNamespace = "default"
+
+	// VMMStartTimeout is how long the create plan waits for the VMM to run.
+	VMMStartTimeout time.Duration = 30 * time.Second
+
+	// GuestAgentReadyTimeout is how long the create plan waits for the guest-agent to answer a ping.
+	GuestAgentReadyTimeout time.Duration = 60 * time.Second
+
+	// ReadyPollInterval is the time between two checks of the VMM or the guest-agent.
+	ReadyPollInterval time.Duration = 250 * time.Millisecond
+
+	// GuestAgentPingAttemptTimeout bounds one ping to the guest-agent.
+	GuestAgentPingAttemptTimeout time.Duration = 2 * time.Second
+
+	// SnapshotMaxPause is the longest time a snapshot capture keeps the source
+	// microvm paused.
+	SnapshotMaxPause time.Duration = 10 * time.Second
+
+	// SnapshotMaxConcurrent is the largest number of snapshot captures that run at a time.
+	SnapshotMaxConcurrent = 1
 
 	// ResyncPeriod is the default resync period duration.
 	ResyncPeriod time.Duration = 10 * time.Minute

@@ -9,6 +9,18 @@ const (
 	CreatedState  = "created"
 	FailedState   = "failed"
 	DeletingState = "deleting"
+	// PausedState is a created microvm whose vCPUs a client paused.
+	PausedState = "paused"
+)
+
+// PowerState is the power state that a client wants for a microvm.
+type PowerState string
+
+const (
+	// PowerStateRunning is a microvm whose vCPUs run. An empty power state means running.
+	PowerStateRunning PowerState = "running"
+	// PowerStatePaused is a microvm whose vCPUs are paused.
+	PowerStatePaused PowerState = "paused"
 )
 
 // MicroVM represents a microvm machine that is created via a provider.
@@ -34,14 +46,15 @@ type MicroVMSpec struct {
 	// VCPU specifies how many vcpu the machine will be allocated.
 	VCPU int64 `json:"vcpu" validate:"required,gte=1,lte=64"`
 	// MemoryInMb is the amount of memory in megabytes that the machine will be allocated.
-	MemoryInMb int64 `json:"memory_inmb" validate:"required,gte=1024,lte=32768"`
+	// The minimum is 128 MB and the maximum is 32768 MB.
+	MemoryInMb int64 `json:"memory_inmb" validate:"required,gte=128,lte=32768"`
 	// NetworkInterfaces specifies the network interfaces attached to the machine.
 	NetworkInterfaces []NetworkInterface `json:"network_interfaces" validate:"required,dive,required"`
 	// RootVolume specified the root volume to be attached to the machine.
 	RootVolume Volume `json:"root_volume" validate:"required,novirtiofs,noReadOnlyOverlay,overlayMinSize"`
 	// AdditionalVolumes specifies the volumes to be attached to the machine. Only the root
 	// volume can be in overlay mode.
-	AdditionalVolumes Volumes `json:"additional_volumes" validate:"onlyOneVirtioFS,multipleVolSources,noReadOnlyVirtioFS,noOverlayVolumes,dive"` //nolint: lll // struct tag can't be split
+	AdditionalVolumes Volumes `json:"additional_volumes" validate:"onlyOneVirtioFS,multipleVolSources,noReadOnlyVirtioFS,noOverlayVolumes,uniqueMountPoints,dive"` //nolint: lll // struct tag can't be split
 	// Metadata allows you to specify data to be added to the metadata service. The key is the name
 	// of the metadata item and the value is the base64 encoded contents of the metadata.
 	Metadata map[string]string `json:"metadata"`
@@ -51,12 +64,20 @@ type MicroVMSpec struct {
 	// CPUConfig allows you to customise the CPU features presented to the guest. Support and
 	// semantics vary by provider.
 	CPUConfig *CPUConfig `json:"cpu_config,omitempty" validate:"omitempty"`
+	// Balloon, when set, attaches a memory balloon device to the machine.
+	Balloon *Balloon `json:"balloon,omitempty"`
+	// SnapshotSource is the snapshot the microvm is restored from. It is only used when
+	// the microvm is first created.
+	SnapshotSource *SnapshotSource `json:"snapshot_source,omitempty"`
 	// CreatedAt indicates the time the microvm was created at.
 	CreatedAt int64 `json:"created_at" validate:"omitempty,datetimeInPast"`
 	// UpdatedAt indicates the time the microvm was last updated.
 	UpdatedAt int64 `json:"updated_at" validate:"omitempty,datetimeInPast"`
 	// DeletedAt indicates the time the microvm was marked as deleted.
 	DeletedAt int64 `json:"deleted_at" validate:"omitempty,datetimeInPast"`
+	// PowerState is the power state the client wants. PauseMicroVM and ResumeMicroVM set
+	// it, and the reconciler keeps the VMM in it. An empty value means running.
+	PowerState PowerState `json:"power_state,omitempty"`
 }
 
 // CPUConfig represents CPU feature configuration for a microvm.
@@ -69,6 +90,14 @@ type CPUConfig struct {
 	// KVMCapabilitiesToDisable is a list of KVM capability IDs to disable. Only supported by
 	// providers that declare the KVMCapabilitiesDisableCapability (currently Firecracker only).
 	KVMCapabilitiesToDisable []string `json:"kvm_capabilities_to_disable,omitempty" validate:"omitempty,dive,kvmCapability"` //nolint: lll // struct tag can't be split
+}
+
+// Balloon represents the configuration of a microvm's memory balloon device. The balloon
+// starts empty and deflates when the guest runs out of memory.
+type Balloon struct {
+	// FreePageReporting, when true, makes the guest report the memory it frees, and the VMM
+	// returns that memory to the host.
+	FreePageReporting bool `json:"free_page_reporting"`
 }
 
 // MicroVMStatus contains the runtime status of the microvm.
@@ -90,6 +119,8 @@ type MicroVMStatus struct {
 	// VSockPath is the host unix-domain socket path for the guest-agent vsock device.
 	// Empty unless the spec has AllowGuestAgent set.
 	VSockPath string `json:"vsock_path"`
+	// Conditions are observed facts about the microvm.
+	Conditions Conditions `json:"conditions"`
 }
 
 type Initrd struct {
@@ -104,3 +135,8 @@ type ContainerImage string
 
 // ListMicroVMQuery is a key-value map to query microvms.
 type ListMicroVMQuery map[string]string
+
+// WantsPaused reports whether the client wants the microvm paused.
+func (s *MicroVMSpec) WantsPaused() bool {
+	return s.PowerState == PowerStatePaused
+}

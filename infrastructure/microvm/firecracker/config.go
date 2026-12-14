@@ -2,6 +2,7 @@ package firecracker
 
 import (
 	"fmt"
+	"net"
 	"runtime"
 
 	"github.com/liquidmetal-dev/flintlock/core/errors"
@@ -29,7 +30,27 @@ func CreateConfig(opts ...ConfigOption) (*VmmConfig, error) {
 	return cfg, nil
 }
 
-func WithMicroVM(vm *models.MicroVM) ConfigOption {
+type microVMOptions struct {
+	metadataKernelIP bool
+}
+
+// MicroVMOption changes how WithMicroVM builds the configuration.
+type MicroVMOption func(opts *microVMOptions)
+
+// WithMetadataKernelIP makes the guest kernel configure the metadata interface
+// with the ip= parameter, and leaves the interface out of the network-config.
+func WithMetadataKernelIP() MicroVMOption {
+	return func(opts *microVMOptions) {
+		opts.metadataKernelIP = true
+	}
+}
+
+func WithMicroVM(vm *models.MicroVM, opts ...MicroVMOption) ConfigOption {
+	options := microVMOptions{}
+	for _, opt := range opts {
+		opt(&options)
+	}
+
 	return func(cfg *VmmConfig) error {
 		if vm == nil {
 			return errors.ErrSpecRequired
@@ -42,6 +63,7 @@ func WithMicroVM(vm *models.MicroVM) ConfigOption {
 		}
 
 		cfg.CPUConfig = buildCPUConfig(vm.Spec.CPUConfig)
+		cfg.Balloon = buildBalloon(vm.Spec.Balloon)
 
 		mmdsNetDevices := []string{}
 		cfg.NetDevices = []NetworkInterfaceConfig{}
@@ -90,12 +112,9 @@ func WithMicroVM(vm *models.MicroVM) ConfigOption {
 		shared.SetOverlayKernelParams(kernelCmdLine, drives)
 
 		if vm.Spec.Kernel.AddNetworkConfig {
-			networkConfig, err := shared.GenerateNetworkConfig(vm)
-			if err != nil {
-				return fmt.Errorf("generating kernel network-config: %w", err)
+			if err := setNetworkConfig(vm, kernelCmdLine, options); err != nil {
+				return err
 			}
-
-			kernelCmdLine.Set("network-config", networkConfig)
 		}
 
 		bootSource, err := buildBootSource(vm, kernelCmdLine.String())
@@ -209,6 +228,20 @@ func buildCPUConfig(modelCPUConfig *models.CPUConfig) *CPUConfig {
 	return &CPUConfig{KvmCapabilities: kvmCapabilities}
 }
 
+// buildBalloon returns an empty balloon that deflates when the guest runs out of
+// memory, or nil if the spec asks for no balloon.
+func buildBalloon(modelBalloon *models.Balloon) *BalloonDeviceConfig {
+	if modelBalloon == nil {
+		return nil
+	}
+
+	return &BalloonDeviceConfig{
+		AmountMib:         0,
+		DeflateOnOOM:      true,
+		FreePageReporting: modelBalloon.FreePageReporting,
+	}
+}
+
 // DefaultKernelCmdLine is the default recommended kernel parameter list.
 //
 // console=ttyS0   [KLN] Output console device and options
@@ -250,6 +283,48 @@ func DefaultKernelCmdLine() config.KernelCmdLine {
 	}
 }
 
+func setNetworkConfig(vm *models.MicroVM, kernelCmdLine config.KernelCmdLine, options microVMOptions) error {
+	exclude := []string{}
+
+	if _, specIP := vm.Spec.Kernel.CmdLine["ip"]; options.metadataKernelIP && !specIP {
+		if device, param, ok := metadataKernelIP(vm); ok {
+			kernelCmdLine.Set("ip", param)
+			exclude = append(exclude, device)
+		}
+	}
+
+	networkConfig, err := shared.GenerateNetworkConfig(vm, exclude...)
+	if err != nil {
+		return fmt.Errorf("generating kernel network-config: %w", err)
+	}
+
+	kernelCmdLine.Set("network-config", networkConfig)
+
+	return nil
+}
+
+func metadataKernelIP(vm *models.MicroVM) (device string, param string, ok bool) {
+	for i := range vm.Spec.NetworkInterfaces {
+		iface := vm.Spec.NetworkInterfaces[i]
+		if !iface.AllowMetadataRequests || iface.StaticAddress == nil {
+			continue
+		}
+
+		ip, ipNet, err := net.ParseCIDR(string(iface.StaticAddress.Address))
+		if err != nil || ip.To4() == nil {
+			continue
+		}
+
+		// With an empty hostname field the kernel names the host after the
+		// address, and cloud-init keeps that name if the meta-data has none.
+		param = fmt.Sprintf("%s:::%s:localhost:%s:off", ip, net.IP(ipNet.Mask), iface.GuestDeviceName)
+
+		return iface.GuestDeviceName, param, true
+	}
+
+	return "", "", false
+}
+
 // WithVsock adds a vsock device to the config when the microvm has the guest-agent enabled.
 func WithVsock(vm *models.MicroVM, vmState State) ConfigOption {
 	return func(cfg *VmmConfig) error {
@@ -261,7 +336,7 @@ func WithVsock(vm *models.MicroVM, vmState State) ConfigOption {
 			cfg.VsockDevice = &VsockDeviceConfig{
 				ID:       "guest-agent",
 				GuestCID: defaults.GuestAgentVsockCID,
-				UDSPath:  vmState.VSockPath(),
+				UDSPath:  vmState.RelativeVSockPath(),
 			}
 		}
 
@@ -271,17 +346,28 @@ func WithVsock(vm *models.MicroVM, vmState State) ConfigOption {
 
 func WithState(vmState State) ConfigOption {
 	return func(cfg *VmmConfig) error {
-		cfg.Logger = &LoggerConfig{
-			LogPath:       vmState.LogPath(),
-			Level:         LogLevelDebug,
-			ShowLevel:     true,
-			ShowLogOrigin: true,
-		}
-		cfg.Metrics = &MetricsConfig{
-			Path: vmState.MetricsPath(),
-		}
+		cfg.Logger = loggerConfig(vmState)
+		cfg.Metrics = metricsConfig(vmState)
 
 		return nil
+	}
+}
+
+// loggerConfig returns the logger configuration of a microvm. A restored
+// microvm has no config file and gets the same settings on its command line.
+func loggerConfig(vmState State) *LoggerConfig {
+	return &LoggerConfig{
+		LogPath:       vmState.LogPath(),
+		Level:         LogLevelDebug,
+		ShowLevel:     true,
+		ShowLogOrigin: true,
+	}
+}
+
+// metricsConfig returns the metrics configuration of a microvm.
+func metricsConfig(vmState State) *MetricsConfig {
+	return &MetricsConfig{
+		Path: vmState.MetricsPath(),
 	}
 }
 

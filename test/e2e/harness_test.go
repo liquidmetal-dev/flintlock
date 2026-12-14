@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"gopkg.in/yaml.v2"
 
 	"github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
+	snapv1 "github.com/liquidmetal-dev/flintlock/api/services/snapshot/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/api/types"
 	"github.com/liquidmetal-dev/flintlock/internal/command/flags"
 	"github.com/liquidmetal-dev/flintlock/internal/config"
@@ -851,6 +853,8 @@ func TestE2ETestsSkipWhenTheEnvironmentIsLeftRunning(t *testing.T) {
 		{name: "TestE2ECloudHypervisorKernelWithoutPVH", test: TestE2ECloudHypervisorKernelWithoutPVH},
 		{name: "TestE2EGuestWithoutInit", test: TestE2EGuestWithoutInit},
 		{name: "TestE2ECloudHypervisorVirtioFS", test: TestE2ECloudHypervisorVirtioFS},
+		{name: "TestE2EFirecrackerSnapshotRestore", test: TestE2EFirecrackerSnapshotRestore},
+		{name: "TestE2ECloudHypervisorSnapshotRestore", test: TestE2ECloudHypervisorSnapshotRestore},
 	}
 
 	leftRunning := environmentLeftRunning
@@ -2127,4 +2131,664 @@ func TestCloneFileErrors(t *testing.T) {
 
 	g.Expect(os.WriteFile(filepath.Join(dir, "source"), []byte("template"), 0o600)).To(Succeed())
 	g.Expect(u.CloneFile(filepath.Join(dir, "source"), filepath.Join(dir, "no", "such", "dir"))).NotTo(Succeed())
+}
+
+func TestNewGuestAgentMicroVMSpecUsesTheGuestAgentImage(t *testing.T) {
+	for _, provider := range u.KnownProviders() {
+		t.Run(provider.Name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			spec, err := u.NewGuestAgentMicroVMSpec(provider, "mvm0", "ns0")
+			g.Expect(err).NotTo(HaveOccurred())
+
+			g.Expect(spec.AllowGuestAgent).To(BeTrue())
+			g.Expect(spec.RootVolume.Source.ContainerSource).To(HaveValue(Equal(u.GuestAgentRootImage)))
+			g.Expect(u.GuestAgentRootImage).To(Equal("ghcr.io/liquidmetal-dev/ubuntu:24.04"))
+		})
+	}
+}
+
+func runCommandsOfSpec(g Gomega, spec *types.MicroVMSpec) []string {
+	userData, err := base64.StdEncoding.DecodeString(spec.Metadata["user-data"])
+	g.Expect(err).NotTo(HaveOccurred())
+
+	cloudConfig := struct {
+		RunCommands []string `yaml:"runcmd"`
+	}{}
+	g.Expect(yaml.Unmarshal(userData, &cloudConfig)).To(Succeed())
+
+	return cloudConfig.RunCommands
+}
+
+func TestNewMicroVMSpecChecksVendorDataForMetadataService(t *testing.T) {
+	g := NewWithT(t)
+
+	spec, err := u.NewMicroVMSpec(u.Firecracker(), "mvm0", "ns0")
+	g.Expect(err).NotTo(HaveOccurred())
+
+	commands := runCommandsOfSpec(g, spec)
+	g.Expect(commands).To(HaveLen(1))
+	g.Expect(commands[0]).To(ContainSubstring(u.VendorDataTriesMarker))
+
+	spec, err = u.NewMicroVMSpec(u.CloudHypervisor(), "mvm0", "ns0")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(runCommandsOfSpec(g, spec)).To(BeEmpty())
+}
+
+func TestReadsMetadataService(t *testing.T) {
+	g := NewWithT(t)
+
+	g.Expect(u.Firecracker().ReadsMetadataService).To(BeTrue())
+	g.Expect(u.CloudHypervisor().ReadsMetadataService).To(BeFalse())
+}
+
+func TestVendorDataTries(t *testing.T) {
+	tt := []struct {
+		name      string
+		console   *string
+		tries     int
+		ok        int
+		expectErr bool
+	}{
+		{
+			name:    "every try succeeded",
+			console: ptr.String("[    0.000000] Linux version 6.1\r\nflintlock-e2e vendor-data tries=1 ok=1\r\n"),
+			tries:   1,
+			ok:      1,
+		},
+		{
+			name:    "tries failed",
+			console: ptr.String("flintlock-e2e vendor-data tries=11 ok=0\n"),
+			tries:   11,
+			ok:      0,
+		},
+		{
+			name:      "no line",
+			console:   ptr.String("[    0.000000] Linux version 6.1\n"),
+			expectErr: true,
+		},
+		{
+			name:      "no console",
+			expectErr: true,
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			provider := u.Firecracker()
+			stateDir := t.TempDir()
+
+			if tc.console != nil {
+				g.Expect(os.WriteFile(filepath.Join(stateDir, provider.ConsoleFile), []byte(*tc.console), 0o600)).To(Succeed())
+			}
+
+			tries, ok, err := u.VendorDataTries(stateDir, provider)
+			if tc.expectErr {
+				g.Expect(err).To(HaveOccurred())
+
+				return
+			}
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(tries).To(Equal(tc.tries))
+			g.Expect(ok).To(Equal(tc.ok))
+		})
+	}
+}
+
+func TestCondition(t *testing.T) {
+	g := NewWithT(t)
+
+	status := &types.MicroVMStatus{
+		Conditions: []*types.MicroVMCondition{
+			{Type: "VMMRunning", Status: types.MicroVMCondition_TRUE},
+			{Type: "GuestAgentReady", Status: types.MicroVMCondition_FALSE},
+		},
+	}
+
+	g.Expect(u.Condition(status, "GuestAgentReady")).To(HaveField("Status", types.MicroVMCondition_FALSE))
+	g.Expect(u.Condition(status, "Other")).To(BeNil())
+	g.Expect(u.Condition(nil, "VMMRunning")).To(BeNil())
+}
+
+func TestVendorDataTriesCommandRuns(t *testing.T) {
+	g := NewWithT(t)
+
+	provider := u.Firecracker()
+	spec, err := u.NewMicroVMSpec(provider, "mvm0", "ns0")
+	g.Expect(err).NotTo(HaveOccurred())
+
+	commands := runCommandsOfSpec(g, spec)
+	g.Expect(commands).To(HaveLen(1))
+
+	dir := t.TempDir()
+	cloudInitLog := filepath.Join(dir, "cloud-init.log")
+	console := filepath.Join(dir, provider.ConsoleFile)
+
+	g.Expect(os.WriteFile(cloudInitLog, []byte(
+		"url_helper.py[DEBUG]: [0/11] open 'http://169.254.169.254/latest/vendor-data' with {} configuration\n"+
+			"url_helper.py[DEBUG]: Read from http://169.254.169.254/latest/vendor-data (404, 9b) after 1 attempts\n"+
+			"url_helper.py[DEBUG]: [1/11] open 'http://169.254.169.254/latest/vendor-data' with {} configuration\n"+
+			"url_helper.py[DEBUG]: Read from http://169.254.169.254/latest/vendor-data (200, 16b) after 2 attempts\n",
+	), 0o600)).To(Succeed())
+
+	command := strings.ReplaceAll(commands[0], "/var/log/cloud-init.log", cloudInitLog)
+	command = strings.ReplaceAll(command, "/dev/console", console)
+
+	out, err := exec.Command("sh", "-c", command).CombinedOutput()
+	g.Expect(err).NotTo(HaveOccurred(), string(out))
+
+	tries, ok, err := u.VendorDataTries(dir, provider)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(tries).To(Equal(2))
+	g.Expect(ok).To(Equal(1))
+}
+
+func TestNewMicroVMSpecAddsRunCommands(t *testing.T) {
+	g := NewWithT(t)
+
+	spec, err := u.NewMicroVMSpec(u.Firecracker(), "mvm0", "ns0", "echo one")
+	g.Expect(err).NotTo(HaveOccurred())
+
+	commands := runCommandsOfSpec(g, spec)
+	g.Expect(commands).To(HaveLen(2))
+	g.Expect(commands[0]).To(ContainSubstring(u.VendorDataTriesMarker))
+	g.Expect(commands[1]).To(Equal("echo one"))
+}
+
+func TestMetadataInterfaceStateCommandRuns(t *testing.T) {
+	g := NewWithT(t)
+
+	provider := u.Firecracker()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	g.Expect(os.Mkdir(bin, 0o755)).To(Succeed())
+
+	// Fakes with the output of networkctl and ip in a guest whose kernel
+	// configured eth0.
+	g.Expect(os.WriteFile(filepath.Join(bin, "networkctl"), []byte(
+		"#!/bin/sh\necho '  2 eth0 ether routable unmanaged'\n"), 0o755)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(bin, "ip"), []byte(
+		"#!/bin/sh\necho '2: eth0    inet 169.254.0.1/16 brd 169.254.255.255 scope global eth0'\n"), 0o755)).To(Succeed())
+
+	console := filepath.Join(dir, provider.ConsoleFile)
+	command := strings.ReplaceAll(u.MetadataInterfaceStateCommand(), "/dev/console", console)
+
+	cmd := exec.Command("sh", "-c", command)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	g.Expect(err).NotTo(HaveOccurred(), string(out))
+
+	setup, address, err := u.MetadataInterfaceState(dir, provider)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(setup).To(Equal("unmanaged"))
+	g.Expect(address).To(Equal("169.254.0.1/16"))
+}
+
+func TestMetadataInterfaceStateWithoutLine(t *testing.T) {
+	g := NewWithT(t)
+
+	provider := u.Firecracker()
+	dir := t.TempDir()
+	g.Expect(os.WriteFile(filepath.Join(dir, provider.ConsoleFile), []byte("boot\n"), 0o600)).To(Succeed())
+
+	_, _, err := u.MetadataInterfaceState(dir, provider)
+	g.Expect(err).To(HaveOccurred())
+}
+
+func TestBalloonStateCommandRuns(t *testing.T) {
+	tests := []struct {
+		name          string
+		features      string
+		bound         bool
+		wantDevice    string
+		wantReporting bool
+	}{
+		// Bit 5 is VIRTIO_BALLOON_F_REPORTING.
+		{name: "reporting", features: "0110010000000000", bound: true, wantDevice: "virtio3", wantReporting: true},
+		{name: "no reporting", features: "0110000000000000", bound: true, wantDevice: "virtio3"},
+		{name: "no device", wantDevice: "none"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			provider := u.Firecracker()
+			dir := t.TempDir()
+			sys := filepath.Join(dir, "virtio")
+			g.Expect(os.MkdirAll(filepath.Join(sys, "drivers", "virtio_balloon"), 0o755)).To(Succeed())
+			g.Expect(os.WriteFile(filepath.Join(sys, "drivers", "virtio_balloon", "bind"), nil, 0o600)).To(Succeed())
+
+			if tt.bound {
+				device := filepath.Join(sys, "devices", "virtio3")
+				g.Expect(os.MkdirAll(device, 0o755)).To(Succeed())
+				g.Expect(os.WriteFile(filepath.Join(device, "features"), []byte(tt.features+"\n"), 0o600)).To(Succeed())
+				g.Expect(os.Symlink(device, filepath.Join(sys, "drivers", "virtio_balloon", "virtio3"))).To(Succeed())
+			}
+
+			console := filepath.Join(dir, provider.ConsoleFile)
+			command := strings.ReplaceAll(u.BalloonStateCommand(), "/dev/console", console)
+			command = strings.ReplaceAll(command, "/sys/bus/virtio", sys)
+
+			out, err := exec.Command("sh", "-c", command).CombinedOutput()
+			g.Expect(err).NotTo(HaveOccurred(), string(out))
+
+			device, reporting, err := u.BalloonState(dir, provider)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(device).To(Equal(tt.wantDevice))
+			g.Expect(reporting).To(Equal(tt.wantReporting))
+		})
+	}
+}
+
+// The flags are parsed with the flags of flintlockd, so the test fails if
+// flintlockd does not have one of them.
+func TestSnapshotFlagsAreFlagsOfFlintlockd(t *testing.T) {
+	g := NewWithT(t)
+
+	cfg := &config.Config{}
+	cmd := &cobra.Command{}
+	flags.AddGuestAgentAPIFlagsToCommand(cmd, cfg)
+	flags.AddSnapshotFlagsToCommand(cmd, cfg)
+
+	g.Expect(cmd.Flags().Parse(u.SnapshotFlags(7 * time.Second))).To(Succeed())
+	g.Expect(cfg.EnableExecAPI).To(BeTrue())
+	g.Expect(cfg.SnapshotMaxPause).To(Equal(7 * time.Second))
+}
+
+// The counter runs in the guest under systemd-run. The fake runs the command
+// which it is given in the background, as systemd does.
+func TestCounterScriptRuns(t *testing.T) {
+	g := NewWithT(t)
+
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	g.Expect(os.Mkdir(bin, 0o755)).To(Succeed())
+
+	pidFile := filepath.Join(dir, "counter.pid")
+	g.Expect(os.WriteFile(filepath.Join(bin, "systemd-run"), []byte(
+		"#!/bin/sh\n"+
+			`[ "$1" = --unit ] && [ "$2" = e2e-counter ] && [ "$3" = --collect ] || exit 2`+"\n"+
+			"shift 3\n"+
+			`"$@" > /dev/null 2>&1 &`+"\n"+
+			"echo $! > "+pidFile+"\n"), 0o755)).To(Succeed())
+
+	file := filepath.Join(dir, "guest", "counter")
+
+	cmd := exec.Command("sh", "-c", u.CounterScript("e2e-counter", file))
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	g.Expect(err).NotTo(HaveOccurred(), string(out))
+
+	defer func() {
+		content, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(content))); err == nil {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}()
+
+	var lines []u.CounterLine
+
+	g.Eventually(func(g Gomega) {
+		content, err := os.ReadFile(file)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		lines, err = u.ParseCounter(string(content))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(len(lines)).To(BeNumerically(">=", 2))
+	}, "5s", "100ms").Should(Succeed())
+
+	g.Expect(lines[0].N).To(Equal(1))
+	g.Expect(lines[0].Realtime).To(BeNumerically("~", float64(time.Now().Unix()), 10))
+	g.Expect(lines[0].Uptime).To(BeNumerically(">", 0))
+	g.Expect(lines[1].Realtime - lines[0].Realtime).To(BeNumerically("~", 1, 0.5))
+}
+
+func TestParseCounter(t *testing.T) {
+	tt := []struct {
+		name      string
+		content   string
+		expected  []u.CounterLine
+		expectErr string
+	}{
+		{
+			name:    "lines and a last line which is still being written",
+			content: "1 100.25 10.50\n2 101.5 11.75\n3 10",
+			expected: []u.CounterLine{
+				{N: 1, Realtime: 100.25, Uptime: 10.5, Text: "1 100.25 10.50"},
+				{N: 2, Realtime: 101.5, Uptime: 11.75, Text: "2 101.5 11.75"},
+			},
+		},
+		{
+			name:     "nothing written yet",
+			content:  "",
+			expected: []u.CounterLine{},
+		},
+		{
+			name:      "counter which started again",
+			content:   "1 100 10\n2 101 11\n1 102 1\n",
+			expectErr: "line 3 of the counter has the count 1",
+		},
+		{
+			name:      "line with a missing field",
+			content:   "1 100\n",
+			expectErr: "has 2 fields",
+		},
+		{
+			name:      "line which is not a number",
+			content:   "1 100 up\n",
+			expectErr: "uptime",
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			lines, err := u.ParseCounter(tc.content)
+			if tc.expectErr != "" {
+				g.Expect(err).To(MatchError(ContainSubstring(tc.expectErr)))
+
+				return
+			}
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(lines).To(Equal(tc.expected))
+		})
+	}
+}
+
+func TestBalloonStateWithoutLine(t *testing.T) {
+	g := NewWithT(t)
+
+	provider := u.Firecracker()
+	dir := t.TempDir()
+	g.Expect(os.WriteFile(filepath.Join(dir, provider.ConsoleFile), []byte("boot\n"), 0o600)).To(Succeed())
+
+	_, _, err := u.BalloonState(dir, provider)
+	g.Expect(err).To(HaveOccurred())
+}
+
+func TestBalloonFillCommand(t *testing.T) {
+	g := NewWithT(t)
+
+	command := u.BalloonFillCommand(1024, 20)
+
+	g.Expect(command).To(ContainSubstring("size=1088m"))
+	g.Expect(command).To(ContainSubstring("count=1024"))
+	g.Expect(command).To(ContainSubstring("sleep 20"))
+	g.Expect(strings.Index(command, u.BalloonMarker+" filled")).To(
+		BeNumerically("<", strings.Index(command, "rm ")), "the guest writes filled before it frees the memory")
+	g.Expect(command).To(HaveSuffix(u.BalloonMarker + ` freed" > /dev/console`))
+}
+
+func TestVMMRSSMiB(t *testing.T) {
+	g := NewWithT(t)
+
+	rss, err := u.VMMRSSMiB(os.Getpid())
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(rss).To(BeNumerically(">", 0))
+
+	_, err = u.VMMRSSMiB(-1)
+	g.Expect(err).To(HaveOccurred())
+}
+
+func TestMaxCounterGap(t *testing.T) {
+	g := NewWithT(t)
+
+	lines, err := u.ParseCounter("1 100 10\n2 101 11\n3 105.5 15.5\n4 106.5 16.5\n")
+	g.Expect(err).NotTo(HaveOccurred())
+
+	gap, before := u.MaxCounterGap(lines)
+	g.Expect(gap).To(Equal(4500 * time.Millisecond))
+	g.Expect(before).To(Equal(1))
+
+	gap, before = u.MaxCounterGap(lines[:1])
+	g.Expect(gap).To(BeZero())
+	g.Expect(before).To(Equal(-1))
+}
+
+func TestCommonCounterLines(t *testing.T) {
+	g := NewWithT(t)
+
+	source, err := u.ParseCounter("1 100 10\n2 101 11\n3 102 12\n4 103 13\n")
+	g.Expect(err).NotTo(HaveOccurred())
+
+	restored, err := u.ParseCounter("1 100 10\n2 101 11\n3 102.75 12.75\n")
+	g.Expect(err).NotTo(HaveOccurred())
+
+	g.Expect(u.CommonCounterLines(source, restored)).To(Equal(2))
+	g.Expect(u.CommonCounterLines(restored, source)).To(Equal(2))
+	g.Expect(u.CommonCounterLines(source, source[:3])).To(Equal(3))
+	g.Expect(u.CommonCounterLines(source, nil)).To(Equal(0))
+}
+
+func TestParseUptime(t *testing.T) {
+	g := NewWithT(t)
+
+	uptime, err := u.ParseUptime("123.45 678.90\n")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(uptime).To(Equal(123.45))
+
+	_, err = u.ParseUptime("")
+	g.Expect(err).To(HaveOccurred())
+}
+
+func TestSaveSnapshotFiles(t *testing.T) {
+	g := NewWithT(t)
+
+	dir := t.TempDir()
+	snapshotDir := filepath.Join(dir, "snapshot")
+	g.Expect(os.MkdirAll(filepath.Join(snapshotDir, "refs"), 0o700)).To(Succeed())
+	g.Expect(os.MkdirAll(filepath.Join(snapshotDir, "vmstate"), 0o700)).To(Succeed())
+
+	for _, name := range []string{
+		"descriptor.json", "spec.json", "record.json", "memory", "root.rw",
+		filepath.Join("vmstate", "config.json"),
+		filepath.Join("vmstate", "state.json"),
+		filepath.Join("vmstate", "memory-ranges"),
+	} {
+		g.Expect(os.WriteFile(filepath.Join(snapshotDir, name), []byte(name), 0o600)).To(Succeed())
+	}
+
+	g.Expect(os.Symlink("/nowhere", filepath.Join(snapshotDir, "root.base"))).To(Succeed())
+
+	dest := filepath.Join(dir, "artefacts")
+
+	saved, err := u.SaveSnapshotFiles(snapshotDir, dest)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(saved).To(ConsistOf(
+		"descriptor.json", "spec.json", "record.json",
+		filepath.Join("vmstate", "config.json"),
+		filepath.Join("vmstate", "state.json"),
+	))
+
+	names, err := u.DirEntries(dest)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(names).To(Equal([]string{"descriptor.json", "record.json", "spec.json", "vmstate"}))
+
+	nested, err := u.DirEntries(filepath.Join(dest, "vmstate"))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(nested).To(Equal([]string{"config.json", "state.json"}))
+
+	saved, err = u.SaveSnapshotFiles(filepath.Join(dir, "gone"), dest)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(saved).To(BeEmpty())
+}
+
+func TestFileModesAndPathsWith(t *testing.T) {
+	g := NewWithT(t)
+
+	dir := t.TempDir()
+	g.Expect(os.MkdirAll(filepath.Join(dir, "refs"), 0o700)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(dir, "memory"), nil, 0o600)).To(Succeed())
+	g.Expect(os.WriteFile(filepath.Join(dir, "refs", "uid1"), nil, 0o644)).To(Succeed())
+	g.Expect(os.Chmod(filepath.Join(dir, "refs", "uid1"), 0o644)).To(Succeed())
+	g.Expect(os.Symlink("memory", filepath.Join(dir, "link"))).To(Succeed())
+
+	modes, err := u.FileModes(dir)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(modes).To(Equal(map[string]os.FileMode{
+		"memory":    0o600,
+		"refs/uid1": 0o644,
+	}))
+
+	found, err := u.PathsWith(dir, "uid1", "nothing")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(Equal([]string{filepath.Join(dir, "refs", "uid1")}))
+
+	found, err = u.PathsWith(filepath.Join(dir, "gone"), "uid1")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(BeEmpty())
+}
+
+// fakeSnapshotClient answers the requests of the snapshot helpers without a
+// flintlockd.
+type fakeSnapshotClient struct {
+	snapv1.SnapshotServiceClient
+
+	deadlines []time.Duration
+}
+
+func (f *fakeSnapshotClient) request(ctx context.Context) {
+	left := time.Duration(0)
+	if deadline, ok := ctx.Deadline(); ok {
+		left = time.Until(deadline)
+	}
+
+	f.deadlines = append(f.deadlines, left)
+}
+
+func (f *fakeSnapshotClient) CreateSnapshot(
+	ctx context.Context, in *snapv1.CreateSnapshotRequest, _ ...grpc.CallOption,
+) (*snapv1.CreateSnapshotResponse, error) {
+	f.request(ctx)
+
+	return &snapv1.CreateSnapshotResponse{Snapshot: &types.Snapshot{Name: in.GetName()}}, nil
+}
+
+func (f *fakeSnapshotClient) GetSnapshot(
+	ctx context.Context, _ *snapv1.GetSnapshotRequest, _ ...grpc.CallOption,
+) (*snapv1.GetSnapshotResponse, error) {
+	f.request(ctx)
+
+	return &snapv1.GetSnapshotResponse{Snapshot: &types.Snapshot{}}, nil
+}
+
+func (f *fakeSnapshotClient) ListSnapshots(
+	ctx context.Context, _ *snapv1.ListSnapshotsRequest, _ ...grpc.CallOption,
+) (*snapv1.ListSnapshotsResponse, error) {
+	f.request(ctx)
+
+	return &snapv1.ListSnapshotsResponse{}, nil
+}
+
+func (f *fakeSnapshotClient) DeleteSnapshot(
+	ctx context.Context, _ *snapv1.DeleteSnapshotRequest, _ ...grpc.CallOption,
+) (*emptypb.Empty, error) {
+	f.request(ctx)
+
+	return &emptypb.Empty{}, nil
+}
+
+func TestRequestsOfTheSnapshotHelpersHaveADeadline(t *testing.T) {
+	RegisterTestingT(t)
+
+	tt := []struct {
+		name    string
+		request func(snapshots snapv1.SnapshotServiceClient, microvms v1alpha1.MicroVMClient)
+	}{
+		{
+			name: "CreateSnapshot",
+			request: func(snapshots snapv1.SnapshotServiceClient, _ v1alpha1.MicroVMClient) {
+				Expect(u.CreateSnapshot(snapshots, "uid0", "snap0", nil).GetName()).To(Equal("snap0"))
+			},
+		},
+		{
+			name: "GetSnapshot",
+			request: func(snapshots snapv1.SnapshotServiceClient, _ v1alpha1.MicroVMClient) {
+				_, err := u.GetSnapshot(snapshots, "uid0")
+				Expect(err).NotTo(HaveOccurred())
+			},
+		},
+		{
+			name: "ListSnapshots",
+			request: func(snapshots snapv1.SnapshotServiceClient, _ v1alpha1.MicroVMClient) {
+				u.ListSnapshots(snapshots, "ns0")
+			},
+		},
+		{
+			name: "DeleteSnapshot",
+			request: func(snapshots snapv1.SnapshotServiceClient, _ v1alpha1.MicroVMClient) {
+				Expect(u.DeleteSnapshot(snapshots, "uid0")).To(Succeed())
+			},
+		},
+		{
+			name: "RestoreMVM",
+			request: func(_ snapv1.SnapshotServiceClient, microvms v1alpha1.MicroVMClient) {
+				_, err := u.RestoreMVM(microvms, &types.SnapshotSource{Name: "mvm1"}, nil)
+				Expect(err).NotTo(HaveOccurred())
+			},
+		},
+		{
+			name: "CreateMVMWithSpec",
+			request: func(_ snapv1.SnapshotServiceClient, microvms v1alpha1.MicroVMClient) {
+				u.CreateMVMWithSpec(microvms, &types.MicroVMSpec{Id: "mvm0"})
+			},
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			RegisterTestingT(t)
+
+			snapshots := &fakeSnapshotClient{}
+			microvms := &fakeMicroVMClient{}
+			tc.request(snapshots, microvms)
+
+			deadlines := append(snapshots.deadlines, microvms.deadlines...)
+
+			Expect(deadlines).To(HaveLen(1))
+			Expect(deadlines[0]).To(BeNumerically(">", 0), "the request has no deadline")
+			Expect(deadlines[0]).To(BeNumerically("<=", 30*time.Second))
+		})
+	}
+}
+
+func TestProcessHasOpenFile(t *testing.T) {
+	RegisterTestingT(t)
+
+	dir := t.TempDir()
+	openPath := filepath.Join(dir, "open.rw")
+	closedPath := filepath.Join(dir, "closed.rw")
+
+	openFile, err := os.Create(openPath)
+	Expect(err).NotTo(HaveOccurred())
+
+	defer openFile.Close()
+
+	Expect(os.WriteFile(closedPath, []byte("data"), 0o600)).To(Succeed())
+
+	pid := os.Getpid()
+
+	hasOpen, err := u.ProcessHasOpenFile(pid, openPath)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(hasOpen).To(BeTrue())
+
+	hasClosed, err := u.ProcessHasOpenFile(pid, closedPath)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(hasClosed).To(BeFalse())
+
+	Expect(openFile.Close()).To(Succeed())
+
+	hasAfterClose, err := u.ProcessHasOpenFile(pid, openPath)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(hasAfterClose).To(BeFalse())
 }

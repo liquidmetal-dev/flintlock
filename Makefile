@@ -171,6 +171,16 @@ check-tidy: ## Check that go.mod and go.sum are tidy in every module
 vulncheck: ## Check every module for known vulnerabilities
 	@for m in $(GO_MODULES); do echo "govulncheck $$m"; (cd $$m && govulncheck ./...) || exit 1; done
 
+##@ Formal Specifications
+
+.PHONY: check-specs
+check-specs: ## Typecheck, test, and simulate all Quint formal specifications
+	./hack/scripts/check-specs.sh
+
+.PHONY: generate-spec-traces
+generate-spec-traces: ## Regenerate deterministic ITF traces for Go conformance tests
+	./hack/scripts/check-specs.sh --generate-traces
+
 ##@ Testing
 
 .PHONY: test

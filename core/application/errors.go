@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/liquidmetal-dev/flintlock/core/models"
+	snapshotsteps "github.com/liquidmetal-dev/flintlock/core/steps/snapshot"
 )
 
 var (
@@ -21,22 +22,12 @@ var (
 	errVolumeOverlayNotSupported = errors.New(
 		"volume mode overlay not supported by the microvm provider: it needs the volume-overlay capability",
 	)
+	errSnapshotNotSupported       = snapshotsteps.ErrSnapshotNotSupported
 	errOverlayInitrdImageRequired = errors.New(
 		"volume mode overlay needs an initrd: this build has no default, " +
 			"so set --overlay-initrd-image or name an initrd in the spec",
 	)
 )
-
-type specAlreadyExistsError struct {
-	name      string
-	namespace string
-	uid       string
-}
-
-// Error returns the error message.
-func (e specAlreadyExistsError) Error() string {
-	return fmt.Sprintf("microvm spec %s/%s/%s already exists", e.namespace, e.name, e.uid)
-}
 
 type specNotFoundError struct {
 	name      string

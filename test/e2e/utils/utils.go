@@ -30,6 +30,10 @@ const (
 	// DefaultRootImage is the image which the test microvms use for their root volume.
 	DefaultRootImage = "ghcr.io/liquidmetal-dev/capmvm-k8s-os:1.23.5"
 
+	// GuestAgentRootImage is the root image of the test microvms with the
+	// guest-agent. It runs the guest-agent as a systemd service.
+	GuestAgentRootImage = "ghcr.io/liquidmetal-dev/ubuntu:24.04"
+
 	// VirtioFSVolumeID is the id of the virtiofs volume of a test microvm.
 	VirtioFSVolumeID = "share"
 
@@ -50,9 +54,14 @@ func requestContext() (context.Context, context.CancelFunc) {
 }
 
 // CreateMVM creates a microvm with the provider.
-func CreateMVM(client v1alpha1.MicroVMClient, provider Provider, name, ns string) *v1alpha1.CreateMicroVMResponse {
+func CreateMVM(
+	client v1alpha1.MicroVMClient,
+	provider Provider,
+	name, ns string,
+	runCommands ...string,
+) *v1alpha1.CreateMicroVMResponse {
 	createReq := v1alpha1.CreateMicroVMRequest{
-		Microvm: newMicroVMSpec(provider, name, ns),
+		Microvm: newMicroVMSpec(provider, name, ns, runCommands...),
 	}
 	ctx, cancel := requestContext()
 	defer cancel()
@@ -69,9 +78,20 @@ func CreateGuestAgentMVM(
 	provider Provider,
 	name, ns string,
 ) *v1alpha1.CreateMicroVMResponse {
-	spec := newMicroVMSpec(provider, name, ns)
-	spec.AllowGuestAgent = true
+	spec, err := NewGuestAgentMicroVMSpec(provider, name, ns)
+	g.Expect(err).NotTo(g.HaveOccurred())
 
+	ctx, cancel := requestContext()
+	defer cancel()
+
+	created, err := client.CreateMicroVM(ctx, &v1alpha1.CreateMicroVMRequest{Microvm: spec})
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	return created
+}
+
+// CreateMVMWithSpec creates a microvm with the spec.
+func CreateMVMWithSpec(client v1alpha1.MicroVMClient, spec *types.MicroVMSpec) *v1alpha1.CreateMicroVMResponse {
 	ctx, cancel := requestContext()
 	defer cancel()
 
@@ -221,17 +241,95 @@ func MicroVMMetadata(name, namespace string, runCommands ...string) (map[string]
 	}, nil
 }
 
-func newMicroVMSpec(provider Provider, name, namespace string) *types.MicroVMSpec {
-	spec, err := NewMicroVMSpec(provider, name, namespace)
+// vendorDataTriesCommand returns a command which writes to the console how
+// many times cloud-init tried to read the vendor-data of the metadata
+// service, and how many of the tries succeeded. The counts come from the
+// lines which readurl of cloudinit/url_helper.py logs at debug level:
+// "[%s/%s] open '%s' with %s configuration" before each try, and
+// "Read from %s (%s, %sb) after %s attempts" when a try succeeds.
+func vendorDataTriesCommand() string {
+	const (
+		vendorDataURL = "http://169.254.169.254/latest/vendor-data"
+		cloudInitLog  = "/var/log/cloud-init.log"
+	)
+
+	return fmt.Sprintf(`echo "%s tries=$(grep -cF "open '%s'" %s) ok=$(grep -cF "Read from %s (200" %s)" > /dev/console`,
+		VendorDataTriesMarker, vendorDataURL, cloudInitLog, vendorDataURL, cloudInitLog)
+}
+
+// MetadataInterfaceStateCommand returns a command which writes to the console
+// the systemd-networkd setup state and the IPv4 address of eth0, the metadata
+// interface of a Firecracker guest.
+func MetadataInterfaceStateCommand() string {
+	return fmt.Sprintf(`echo "%s setup=$(networkctl list --no-legend --no-pager eth0 | awk '{print $5}')`+
+		` address=$(ip -4 -o addr show dev eth0 | awk '{print $4}')" > /dev/console`, MetadataInterfaceMarker)
+}
+
+// BalloonStateCommand returns a command which writes to the console the
+// virtio device that the balloon driver has bound, and bit 5 of its features,
+// VIRTIO_BALLOON_F_REPORTING, which is 1 when free page reporting is on.
+func BalloonStateCommand() string {
+	return `d=$(ls /sys/bus/virtio/drivers/virtio_balloon 2>/dev/null | grep '^virtio' | head -n 1); r=0;` +
+		` [ -n "$d" ] && r=$(cut -c6 /sys/bus/virtio/devices/$d/features);` +
+		fmt.Sprintf(` echo "%s device=${d:-none} reporting=$r" > /dev/console`, BalloonMarker)
+}
+
+// BalloonFillCommand returns a command which writes sizeMiB of zeros to a
+// tmpfs, writes "filled" to the console, waits for waitSeconds, then frees the
+// memory and writes "freed". The guest touches the memory, so the VMM's
+// resident set grows, and then frees it for free page reporting to return.
+func BalloonFillCommand(sizeMiB, waitSeconds int) string {
+	const (
+		dir = "/mnt/flintlock-e2e-fill"
+		// fillHeadroomMiB makes the tmpfs a little larger than the file.
+		fillHeadroomMiB = 64
+	)
+
+	return fmt.Sprintf(`mkdir -p %[1]s && mount -t tmpfs -o size=%[2]dm tmpfs %[1]s`+
+		` && dd if=/dev/zero of=%[1]s/fill bs=1M count=%[3]d 2>/dev/null`+
+		` && echo "%[4]s filled" > /dev/console && sleep %[5]d`+
+		` && rm %[1]s/fill && umount %[1]s && echo "%[4]s freed" > /dev/console`,
+		dir, sizeMiB+fillHeadroomMiB, sizeMiB, BalloonMarker, waitSeconds)
+}
+
+// CreateBalloonMVM creates a microvm with a balloon with free page reporting.
+// The guest runs the extra commands after its own checks.
+func CreateBalloonMVM(
+	client v1alpha1.MicroVMClient,
+	provider Provider,
+	name, ns string,
+	runCommands ...string,
+) *v1alpha1.CreateMicroVMResponse {
+	spec := newMicroVMSpec(provider, name, ns, runCommands...)
+	spec.Balloon = &types.Balloon{FreePageReporting: true}
+
+	ctx, cancel := requestContext()
+	defer cancel()
+
+	created, err := client.CreateMicroVM(ctx, &v1alpha1.CreateMicroVMRequest{Microvm: spec})
+	g.Expect(err).NotTo(g.HaveOccurred())
+
+	return created
+}
+
+func newMicroVMSpec(provider Provider, name, namespace string, runCommands ...string) *types.MicroVMSpec {
+	spec, err := NewMicroVMSpec(provider, name, namespace, runCommands...)
 	g.Expect(err).NotTo(g.HaveOccurred())
 
 	return spec
 }
 
 // NewMicroVMSpec returns the spec of a test microvm which is created with the
-// provider.
-func NewMicroVMSpec(provider Provider, name, namespace string) (*types.MicroVMSpec, error) {
-	metadata, err := MicroVMMetadata(name, namespace)
+// provider. The guest runs the extra commands after its own checks.
+func NewMicroVMSpec(provider Provider, name, namespace string, extraCommands ...string) (*types.MicroVMSpec, error) {
+	var runCommands []string
+	if provider.ReadsMetadataService {
+		runCommands = append(runCommands, vendorDataTriesCommand())
+	}
+
+	runCommands = append(runCommands, extraCommands...)
+
+	metadata, err := MicroVMMetadata(name, namespace, runCommands...)
 	if err != nil {
 		return nil, err
 	}
@@ -268,6 +366,31 @@ func NewMicroVMSpec(provider Provider, name, namespace string) (*types.MicroVMSp
 		},
 		Metadata: metadata,
 	}, nil
+}
+
+// NewGuestAgentMicroVMSpec returns the spec of a test microvm with the
+// guest-agent vsock device and a root image which runs the guest-agent.
+func NewGuestAgentMicroVMSpec(provider Provider, name, namespace string) (*types.MicroVMSpec, error) {
+	spec, err := NewMicroVMSpec(provider, name, namespace)
+	if err != nil {
+		return nil, err
+	}
+
+	spec.AllowGuestAgent = true
+	spec.RootVolume.Source.ContainerSource = pointyString(GuestAgentRootImage)
+
+	return spec, nil
+}
+
+// Condition returns the condition of the type conditionType, or nil.
+func Condition(status *types.MicroVMStatus, conditionType string) *types.MicroVMCondition {
+	for _, cond := range status.GetConditions() {
+		if cond.GetType() == conditionType {
+			return cond
+		}
+	}
+
+	return nil
 }
 
 // NewVirtioFSMicroVMSpec returns the spec of a test microvm with a virtiofs

@@ -24,6 +24,8 @@ type Config struct {
 	FirecrackerBin string
 	// FirecrackerDetatch indicates if the child firecracker processes should be detached from their parent.
 	FirecrackerDetatch bool
+	// FirecrackerMetadataKernelIP indicates that the guest kernel configures the metadata interface (ip= parameter).
+	FirecrackerMetadataKernelIP bool
 	// CloudHypervisorBin is the Cloud Hypervisor binary to use.
 	CloudHypervisorBin string
 	// VirtioFSBin is the VirtioFS binary to use.
@@ -65,6 +67,10 @@ type Config struct {
 	ResyncPeriod time.Duration
 	// MaximumRetry defined how many times we retry if reconciliation failed.
 	MaximumRetry int
+	// VMMStartTimeout is how long the create plan waits for the VMM to run.
+	VMMStartTimeout time.Duration
+	// GuestAgentReadyTimeout is how long the create plan waits for the guest-agent to answer a ping.
+	GuestAgentReadyTimeout time.Duration
 	// DeleteVMTimeout defines the timeout for the delete vm operation.
 	DeleteVMTimeout time.Duration
 	// BasicAuthToken is the static token to use for very basic authentication.
@@ -79,6 +85,12 @@ type Config struct {
 	EnableExecAPI bool
 	// EnableSSHProxyAPI indicates that the MicroVMSSHProxy gRPC service should be registered.
 	EnableSSHProxyAPI bool
+	// SnapshotMaxPause is the longest time a snapshot capture keeps the source microvm paused.
+	SnapshotMaxPause time.Duration
+	// SnapshotMaxConcurrent is the largest number of snapshot captures that run at a time.
+	SnapshotMaxConcurrent int
+	// StartedAt is when flintlockd started. It is set by the run command, not by a flag.
+	StartedAt time.Time
 }
 
 // TLSConfig holds the configuration for TLS.

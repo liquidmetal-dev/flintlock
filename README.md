@@ -21,7 +21,8 @@ However, it's useful for many other use cases where lightweight virtualization i
 
 Using API requests (via gRPC or HTTP):
 
-- Create, get, list and delete microVMs
+- Create, get, list, pause, resume and delete microVMs
+- Snapshot, restore and clone microVMs on a host (with overlay root volumes)
 - Run microVMs with Firecracker or Cloud Hypervisor, chosen per microVM
 - Configure microVM metadata via cloud-init, ignition etc
 - Use OCI images for microVM volumes, kernel and initrd
@@ -62,6 +63,7 @@ The table below shows you which versions of Firecracker are compatible with Flin
 
 | Flintlock         | Firecracker                      | Cloud Hypervisor  |
 | ----------------- | -------------------------------- | ----------------- |
+| v0.17.0           | Official v1.16+                  | v54.0+            |
 | v0.16.x           | Official v1.16+                  | v48.0 - v53.0     |
 | v0.9.x            | Official v1.11+                  | v41.0             |
 | v0.8.x            | Official v1.10+                  | v41.0             |
