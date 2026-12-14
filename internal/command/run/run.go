@@ -146,10 +146,10 @@ func runServer(ctx context.Context, cfg *config.Config) error {
 		}
 	}
 
-	var shared *sharedApp
+	var shared *SharedApp
 
-	if needsApp(cfg) {
-		shared, err = defaultWiring().build(cfg, volumeCaps)
+	if NeedsApp(cfg) {
+		shared, err = DefaultWiring().Build(cfg, volumeCaps)
 		if err != nil {
 			cancel()
 
@@ -236,10 +236,10 @@ func probeHost(ctx context.Context, cfg *config.Config) (microvm.VolumeCapabilit
 	return microvm.VolumeCapabilities(probe.Run(ctx, probes)), nil
 }
 
-func serveAPI(ctx context.Context, cfg *config.Config, shared *sharedApp, startTime time.Time) error {
+func serveAPI(ctx context.Context, cfg *config.Config, shared *SharedApp, startTime time.Time) error {
 	logger := log.GetLogger(ctx)
 
-	app := shared.app
+	app := shared.App
 	server := inject.InitializeGRPCServer(cfg, app, startTime)
 
 	serverOpts, err := generateOpts(ctx, cfg)
@@ -296,11 +296,11 @@ func serveAPI(ctx context.Context, cfg *config.Config, shared *sharedApp, startT
 	return nil
 }
 
-func runControllers(ctx context.Context, cfg *config.Config, shared *sharedApp) {
+func runControllers(ctx context.Context, cfg *config.Config, shared *SharedApp) {
 	logger := log.GetLogger(ctx)
 
-	mvmControllers := inject.InializeController(shared.app, shared.ports)
-	snapshotController := inject.InitializeSnapshotController(shared.app, shared.ports)
+	mvmControllers := inject.InializeController(shared.App, shared.Ports)
+	snapshotController := inject.InitializeSnapshotController(shared.App, shared.Ports)
 
 	wg := &sync.WaitGroup{}
 	wg.Add(1)
