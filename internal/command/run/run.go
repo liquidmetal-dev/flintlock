@@ -138,23 +138,10 @@ func runServer(ctx context.Context, cfg *config.Config) error {
 		return err
 	}
 
-	if !cfg.DisableAPI {
-		if err := cfg.TLS.Validate(); err != nil {
-			cancel()
+	if err := DefaultServices().Start(ctx, cancel, wg, cfg, volumeCaps, startTime); err != nil {
+		cancel()
 
-			return fmt.Errorf("validating tls config: %w", err)
-		}
-	}
-
-	var shared *SharedApp
-
-	if NeedsApp(cfg) {
-		shared, err = DefaultWiring().Build(cfg, volumeCaps)
-		if err != nil {
-			cancel()
-
-			return fmt.Errorf("building application: %w", err)
-		}
+		return err
 	}
 
 	if cfg.DebugEndpoint != "" {
@@ -164,20 +151,6 @@ func runServer(ctx context.Context, cfg *config.Config) error {
 			defer wg.Done()
 
 			if err := runPProf(ctx, cfg); err != nil {
-				logger.Errorf("failed serving api: %v", err)
-				// Cancel all processes if at least one fails.
-				cancel()
-			}
-		}()
-	}
-
-	if !cfg.DisableAPI {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
-			if err := serveAPI(ctx, cfg, shared, startTime); err != nil {
 				logger.Errorf("failed serving api: %v", err)
 				// Cancel all processes if at least one fails.
 				cancel()
@@ -195,16 +168,6 @@ func runServer(ctx context.Context, cfg *config.Config) error {
 				// Cancel all processes if at least one fails.
 				cancel()
 			}
-		}()
-	}
-
-	if !cfg.DisableReconcile {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
-			runControllers(ctx, cfg, shared)
 		}()
 	}
 
