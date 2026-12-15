@@ -138,6 +138,12 @@ func runServer(ctx context.Context, cfg *config.Config) error {
 		return err
 	}
 
+	if err := DefaultServices().Start(ctx, cancel, wg, cfg, volumeCaps, startTime); err != nil {
+		cancel()
+
+		return err
+	}
+
 	if cfg.DebugEndpoint != "" {
 		wg.Add(1)
 
@@ -152,20 +158,6 @@ func runServer(ctx context.Context, cfg *config.Config) error {
 		}()
 	}
 
-	if !cfg.DisableAPI {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
-			if err := serveAPI(ctx, cfg, volumeCaps, startTime); err != nil {
-				logger.Errorf("failed serving api: %v", err)
-				// Cancel all processes if at least one fails.
-				cancel()
-			}
-		}()
-	}
-
 	if cfg.EnableHTTPGateway {
 		wg.Add(1)
 
@@ -173,20 +165,6 @@ func runServer(ctx context.Context, cfg *config.Config) error {
 			defer wg.Done()
 			if err := serveHTTP(ctx, cfg); err != nil {
 				logger.Errorf("failed serving http api: %v", err)
-				// Cancel all processes if at least one fails.
-				cancel()
-			}
-		}()
-	}
-
-	if !cfg.DisableReconcile {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
-			if err := runControllers(ctx, cfg, volumeCaps); err != nil {
-				logger.Errorf("failed running controllers: %v", err)
 				// Cancel all processes if at least one fails.
 				cancel()
 			}
@@ -221,19 +199,10 @@ func probeHost(ctx context.Context, cfg *config.Config) (microvm.VolumeCapabilit
 	return microvm.VolumeCapabilities(probe.Run(ctx, probes)), nil
 }
 
-func serveAPI(ctx context.Context, cfg *config.Config, volumeCaps microvm.VolumeCapabilities, startTime time.Time) error {
+func serveAPI(ctx context.Context, cfg *config.Config, shared *SharedApp, startTime time.Time) error {
 	logger := log.GetLogger(ctx)
 
-	if err := cfg.TLS.Validate(); err != nil {
-		return fmt.Errorf("validating tls config: %w", err)
-	}
-
-	ports, err := inject.InitializePorts(cfg, volumeCaps)
-	if err != nil {
-		return fmt.Errorf("initialising ports for application: %w", err)
-	}
-
-	app := inject.InitializeApp(cfg, ports)
+	app := shared.App
 	server := inject.InitializeGRPCServer(cfg, app, startTime)
 
 	serverOpts, err := generateOpts(ctx, cfg)
@@ -290,18 +259,11 @@ func serveAPI(ctx context.Context, cfg *config.Config, volumeCaps microvm.Volume
 	return nil
 }
 
-func runControllers(ctx context.Context, cfg *config.Config, volumeCaps microvm.VolumeCapabilities) error {
+func runControllers(ctx context.Context, cfg *config.Config, shared *SharedApp) {
 	logger := log.GetLogger(ctx)
 
-	ports, err := inject.InitializePorts(cfg, volumeCaps)
-	if err != nil {
-		return fmt.Errorf("initialising ports for controller: %w", err)
-	}
-
-	// Both controllers use one app, so that they share the locks of the microvms.
-	app := inject.InitializeApp(cfg, ports)
-	mvmControllers := inject.InializeController(app, ports)
-	snapshotController := inject.InitializeSnapshotController(app, ports)
+	mvmControllers := inject.InializeController(shared.App, shared.Ports)
+	snapshotController := inject.InitializeSnapshotController(shared.App, shared.Ports)
 
 	wg := &sync.WaitGroup{}
 	wg.Add(1)
@@ -323,8 +285,6 @@ func runControllers(ctx context.Context, cfg *config.Config, volumeCaps microvm.
 	}
 
 	wg.Wait()
-
-	return nil
 }
 
 func generateOpts(ctx context.Context, cfg *config.Config) ([]grpc.ServerOption, error) {
