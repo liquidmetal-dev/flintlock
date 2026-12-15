@@ -275,6 +275,8 @@ func (a *app) DeleteMicroVM(ctx context.Context, uid string) error {
 	// Set the timestamp when the VMspec was deleted.
 	foundMvm.Spec.DeletedAt = a.ports.Clock().Unix()
 	foundMvm.Status.Retry = 0
+	// Clear any retry backoff so the delete runs now, not after the backoff expires.
+	foundMvm.Status.NotBefore = 0
 	foundMvm.Status.State = models.DeletingState
 
 	_, err = a.ports.Repo.Save(ctx, foundMvm)

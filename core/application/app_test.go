@@ -387,6 +387,50 @@ func TestApp_DeleteMicroVM(t *testing.T) {
 	}
 }
 
+func TestApp_DeleteMicroVM_ClearsRetryBackoff(t *testing.T) {
+	RegisterTestingT(t)
+
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	now := time.Now()
+	frozenTime := func() time.Time { return now }
+
+	// A microvm whose create keeps failing is waiting for its next retry.
+	spec := createTestSpec("id1234", "default", testUID)
+	spec.Status.Retry = 6
+	spec.Status.NotBefore = now.Add(time.Hour).Unix()
+
+	rm := mock.NewMockMicroVMRepository(mockCtrl)
+	em := mock.NewMockEventService(mockCtrl)
+
+	var saved *models.MicroVM
+
+	rm.EXPECT().Get(gomock.Any(), gomock.Any()).Return(spec, nil)
+	rm.EXPECT().Save(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, vm *models.MicroVM) (*models.MicroVM, error) {
+			saved = vm
+
+			return vm, nil
+		},
+	)
+	em.EXPECT().Publish(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+
+	ports := &ports.Collection{
+		Repo:         rm,
+		EventService: em,
+		Clock:        frozenTime,
+	}
+
+	app := application.New(&application.Config{DefaultProvider: "mock"}, ports)
+	err := app.DeleteMicroVM(context.Background(), testUID)
+	Expect(err).NotTo(HaveOccurred())
+
+	// The delete must run on the next reconcile, not wait out the old backoff.
+	Expect(saved.Status.NotBefore).To(BeZero())
+	Expect(saved.Status.Retry).To(BeZero())
+}
+
 func TestApp_GetMicroVM(t *testing.T) {
 	now := time.Now()
 	frozenTime := func() time.Time { return now }
