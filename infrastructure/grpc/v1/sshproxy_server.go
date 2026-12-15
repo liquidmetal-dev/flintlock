@@ -1,4 +1,4 @@
-package grpc
+package v1
 
 import (
 	"errors"
@@ -8,15 +8,16 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	mvmsshproxyv1 "github.com/liquidmetal-dev/flintlock/api/services/microvmsshproxy/v1alpha1"
+	flintlockv1 "github.com/liquidmetal-dev/flintlock/api/flintlock/v1"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
+	grpccommon "github.com/liquidmetal-dev/flintlock/infrastructure/grpc"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/vsocksshproxy"
 	"github.com/liquidmetal-dev/flintlock/pkg/defaults"
 	"github.com/liquidmetal-dev/flintlock/pkg/log"
 )
 
-// NewSSHProxyServer creates a new gRPC server for the MicroVMSSHProxy service.
-func NewSSHProxyServer(queryUC ports.MicroVMQueryUseCases) ports.MicroVMSSHProxyGRPCService {
+// NewSSHProxyServer creates a new gRPC server for the flintlock.v1 MicroVMSSHProxyService.
+func NewSSHProxyServer(queryUC ports.MicroVMQueryUseCases) ports.MicroVMSSHProxyV1GRPCService {
 	return &sshProxyServer{queryUC: queryUC}
 }
 
@@ -24,7 +25,7 @@ type sshProxyServer struct {
 	queryUC ports.MicroVMQueryUseCases
 }
 
-func (s *sshProxyServer) SSHProxy(stream mvmsshproxyv1.MicroVMSSHProxy_SSHProxyServer) error {
+func (s *sshProxyServer) SSHProxy(stream flintlockv1.MicroVMSSHProxyService_SSHProxyServer) error {
 	ctx := stream.Context()
 	logger := log.GetLogger(ctx)
 
@@ -33,9 +34,8 @@ func (s *sshProxyServer) SSHProxy(stream mvmsshproxyv1.MicroVMSSHProxy_SSHProxyS
 		return fmt.Errorf("receiving ssh proxy start message: %w", err)
 	}
 
-	uid, ok := first.GetPayload().(*mvmsshproxyv1.SSHProxyRequest_Uid)
+	uid, ok := first.GetPayload().(*flintlockv1.SSHProxyRequest_Uid)
 	if !ok || uid.Uid == "" {
-		//nolint:wrapcheck // don't wrap grpc errors when using the status package
 		return status.Error(codes.InvalidArgument, "first message must set uid")
 	}
 
@@ -44,7 +44,7 @@ func (s *sshProxyServer) SSHProxy(stream mvmsshproxyv1.MicroVMSSHProxy_SSHProxyS
 		return fmt.Errorf("getting microvm: %w", err)
 	}
 
-	if err := validateGuestAgentAccess(vm); err != nil {
+	if err := grpccommon.ValidateGuestAgentAccess(vm); err != nil {
 		return err
 	}
 
@@ -75,12 +75,6 @@ func (s *sshProxyServer) SSHProxy(stream mvmsshproxyv1.MicroVMSSHProxy_SSHProxyS
 			return fmt.Errorf("proxying ssh traffic: %w", err)
 		}
 
-		// The client is done sending (a graceful half-close, not a failure):
-		// tell the guest so its sshd can see EOF on stdin, then wait for any
-		// response still in flight instead of tearing the session down and
-		// truncating it. If the transport can't half-close, there is no
-		// bounded way to know when the guest will stop, so fall back to the
-		// old behaviour (return now) rather than waiting forever.
 		if cwErr := session.CloseWrite(); cwErr != nil {
 			logger.Debugf("half-closing ssh proxy session: %s", cwErr)
 
@@ -93,8 +87,6 @@ func (s *sshProxyServer) SSHProxy(stream mvmsshproxyv1.MicroVMSSHProxy_SSHProxyS
 
 		return nil
 	case err := <-toClientErr:
-		// The guest side ended (closed or errored): nothing more to relay
-		// either way, regardless of what the client is still doing.
 		if err != nil && !errors.Is(err, io.EOF) {
 			return fmt.Errorf("proxying ssh traffic: %w", err)
 		}
@@ -103,16 +95,17 @@ func (s *sshProxyServer) SSHProxy(stream mvmsshproxyv1.MicroVMSSHProxy_SSHProxyS
 	}
 }
 
-// pumpSSHProxyToGuest relays client->server messages onto the guest-agent
-// ssh connection until the client stream ends or a write fails.
-func pumpSSHProxyToGuest(stream mvmsshproxyv1.MicroVMSSHProxy_SSHProxyServer, session *vsocksshproxy.Session) error {
+func pumpSSHProxyToGuest(
+	stream flintlockv1.MicroVMSSHProxyService_SSHProxyServer,
+	session *vsocksshproxy.Session,
+) error {
 	for {
 		msg, err := stream.Recv()
 		if err != nil {
 			return fmt.Errorf("receiving ssh proxy message: %w", err)
 		}
 
-		data, ok := msg.GetPayload().(*mvmsshproxyv1.SSHProxyRequest_Data)
+		data, ok := msg.GetPayload().(*flintlockv1.SSHProxyRequest_Data)
 		if !ok {
 			continue
 		}
@@ -123,15 +116,17 @@ func pumpSSHProxyToGuest(stream mvmsshproxyv1.MicroVMSSHProxy_SSHProxyServer, se
 	}
 }
 
-// pumpSSHProxyToClient relays guest-agent ssh bytes back to the client until
-// the connection closes or a send fails.
-func pumpSSHProxyToClient(stream mvmsshproxyv1.MicroVMSSHProxy_SSHProxyServer, session *vsocksshproxy.Session) error {
+func pumpSSHProxyToClient(
+	stream flintlockv1.MicroVMSSHProxyService_SSHProxyServer,
+	session *vsocksshproxy.Session,
+) error {
 	buf := make([]byte, 32*1024)
 
 	for {
 		n, err := session.Read(buf)
 		if n > 0 {
-			if sendErr := stream.Send(&mvmsshproxyv1.SSHProxyResponse{Data: append([]byte(nil), buf[:n]...)}); sendErr != nil {
+			msg := &flintlockv1.SSHProxyResponse{Data: append([]byte(nil), buf[:n]...)}
+			if sendErr := stream.Send(msg); sendErr != nil {
 				return fmt.Errorf("sending ssh proxy response: %w", sendErr)
 			}
 		}

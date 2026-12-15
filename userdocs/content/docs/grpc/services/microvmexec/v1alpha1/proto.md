@@ -22,7 +22,8 @@ editURL: https://github.com/liquidmetal-dev/flintlock/edit/main/api/services/mic
 <p align="right"><a href="#top">Top</a></p>
 
 ## services/microvmexec/v1alpha1/microvmexec.proto
-
+Deprecated: Use flintlock.v1 (api/flintlock/v1/exec.proto) instead.
+This API is frozen and will be removed in v1.0.0 (#1468).
 
 
 <a name="microvmexec-services-api-v1alpha1-ExecCommandRequest"></a>

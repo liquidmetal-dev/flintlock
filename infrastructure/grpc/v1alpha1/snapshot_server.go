@@ -1,4 +1,4 @@
-package grpc
+package v1alpha1
 
 import (
 	"context"
@@ -11,9 +11,9 @@ import (
 
 	snapv1 "github.com/liquidmetal-dev/flintlock/api/services/snapshot/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/api/types"
-	coreerrs "github.com/liquidmetal-dev/flintlock/core/errors"
 	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
+	grpccommon "github.com/liquidmetal-dev/flintlock/infrastructure/grpc"
 	"github.com/liquidmetal-dev/flintlock/pkg/log"
 	"github.com/liquidmetal-dev/flintlock/pkg/validation"
 )
@@ -58,7 +58,7 @@ func (s *snapshotServer) CreateSnapshot(
 	if err != nil {
 		logger.Errorf("failed to create snapshot: %s", err)
 
-		return nil, useCaseError("creating snapshot", err)
+		return nil, grpccommon.UseCaseError("creating snapshot", err)
 	}
 
 	return &snapv1.CreateSnapshotResponse{Snapshot: convertModelToSnapshot(snapshot)}, nil
@@ -81,7 +81,7 @@ func (s *snapshotServer) GetSnapshot(
 	if err != nil {
 		logger.Errorf("failed to get snapshot: %s", err)
 
-		return nil, useCaseError("getting snapshot", err)
+		return nil, grpccommon.UseCaseError("getting snapshot", err)
 	}
 
 	return &snapv1.GetSnapshotResponse{Snapshot: convertModelToSnapshot(snapshot)}, nil
@@ -104,7 +104,7 @@ func (s *snapshotServer) ListSnapshots(
 	if err != nil {
 		logger.Errorf("failed to list snapshots: %s", err)
 
-		return nil, useCaseError("listing snapshots", err)
+		return nil, grpccommon.UseCaseError("listing snapshots", err)
 	}
 
 	resp := &snapv1.ListSnapshotsResponse{Snapshots: []*types.Snapshot{}}
@@ -134,7 +134,7 @@ func (s *snapshotServer) ListSnapshotsStream(
 	if err != nil {
 		logger.Errorf("failed to list snapshots: %s", err)
 
-		return useCaseError("listing snapshots", err)
+		return grpccommon.UseCaseError("listing snapshots", err)
 	}
 
 	for _, snapshot := range snapshots {
@@ -164,33 +164,10 @@ func (s *snapshotServer) DeleteSnapshot(
 	if err := s.commandUC.DeleteSnapshot(ctx, convertSnapshotRefToModel(req.GetRef())); err != nil {
 		logger.Errorf("failed to delete snapshot: %s", err)
 
-		return nil, useCaseError("deleting snapshot", err)
+		return nil, grpccommon.UseCaseError("deleting snapshot", err)
 	}
 
 	return &emptypb.Empty{}, nil
-}
-
-// useCaseError gives an error of a snapshot, pause or resume use case the gRPC
-// code of its kind. Any other error is wrapped, as the microvm server wraps the
-// errors of its other use cases.
-func useCaseError(action string, err error) error {
-	var code codes.Code
-
-	switch {
-	case coreerrs.IsSnapshotNotFound(err), coreerrs.IsSpecNotFound(err):
-		code = codes.NotFound
-	case coreerrs.IsSnapshotAlreadyExists(err), coreerrs.IsSpecAlreadyExists(err):
-		code = codes.AlreadyExists
-	case coreerrs.IsFailedPrecondition(err):
-		code = codes.FailedPrecondition
-	case coreerrs.IsInvalidArgument(err):
-		code = codes.InvalidArgument
-	default:
-		return fmt.Errorf("%s: %w", action, err)
-	}
-
-	//nolint:wrapcheck // don't wrap grpc errors when using the status package
-	return status.Error(code, err.Error())
 }
 
 func convertListSnapshotsRequest(req *snapv1.ListSnapshotsRequest) ports.SnapshotListOptions {

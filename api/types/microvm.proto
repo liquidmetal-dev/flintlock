@@ -1,6 +1,10 @@
+// Deprecated: Use flintlock.v1 (api/flintlock/v1/microvm.proto) instead.
+// This unversioned types package is frozen and will be removed in v1.0.0 (#1468).
 syntax = "proto3";
 
 package flintlock.types;
+
+option deprecated = true;
 
 import "google/protobuf/timestamp.proto";
 

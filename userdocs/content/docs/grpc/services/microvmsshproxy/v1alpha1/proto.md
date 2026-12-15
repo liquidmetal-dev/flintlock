@@ -20,7 +20,8 @@ editURL: https://github.com/liquidmetal-dev/flintlock/edit/main/api/services/mic
 <p align="right"><a href="#top">Top</a></p>
 
 ## services/microvmsshproxy/v1alpha1/microvmsshproxy.proto
-
+Deprecated: Use flintlock.v1 (api/flintlock/v1/sshproxy.proto) instead.
+This API is frozen and will be removed in v1.0.0 (#1468).
 
 
 <a name="microvmsshproxy-services-api-v1alpha1-SSHProxyRequest"></a>

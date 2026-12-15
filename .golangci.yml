@@ -82,6 +82,11 @@ issues:
       linters:
         - goerr113
         - mnd
+    # Legacy v1alpha1 and api/types protos are marked deprecated while dual-served until v1.0.0 (#1468).
+    - path: (core/ports/services\.go|infrastructure/grpc/v1alpha1/|internal/command/run/run\.go|pkg/validation/request\.go|test/e2e/utils/)
+      text: "SA1019:"
+      linters:
+        - staticcheck
     # remove this once https://github.com/golangci/golangci-lint/issues/2649 is closed
     - path: /
       linters:

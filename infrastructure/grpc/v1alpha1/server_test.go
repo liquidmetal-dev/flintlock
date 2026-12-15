@@ -1,4 +1,4 @@
-package grpc_test
+package v1alpha1_test
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"github.com/liquidmetal-dev/flintlock/api/types"
 	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/mock"
 	"github.com/liquidmetal-dev/flintlock/internal/version"
 )
@@ -171,7 +172,7 @@ func TestServer_CreateMicroVM(t *testing.T) {
 			tc.expect(cm.EXPECT(), qm.EXPECT())
 
 			ctx := context.Background()
-			svr := grpc.NewServer(cm, qm, grpc.InfoConfig{})
+			svr := v1alpha1.NewServer(cm, qm, grpc.InfoConfig{})
 			resp, err := svr.CreateMicroVM(ctx, tc.createReq)
 
 			if tc.expectError {
@@ -246,7 +247,7 @@ func TestServer_DeleteMicroVM(t *testing.T) {
 			tc.expect(cm.EXPECT(), qm.EXPECT())
 
 			ctx := context.Background()
-			svr := grpc.NewServer(cm, qm, grpc.InfoConfig{})
+			svr := v1alpha1.NewServer(cm, qm, grpc.InfoConfig{})
 			_, err := svr.DeleteMicroVM(ctx, tc.deleteReq)
 
 			if tc.expectError {
@@ -326,7 +327,7 @@ func TestServer_GetMicroVM(t *testing.T) {
 			tc.expect(cm.EXPECT(), qm.EXPECT())
 
 			ctx := context.Background()
-			svr := grpc.NewServer(cm, qm, grpc.InfoConfig{})
+			svr := v1alpha1.NewServer(cm, qm, grpc.InfoConfig{})
 			resp, err := svr.GetMicroVM(ctx, tc.getReq)
 
 			if tc.expectError {
@@ -363,7 +364,7 @@ func TestServer_GetMicroVM_Conditions(t *testing.T) {
 		},
 	}, nil)
 
-	svr := grpc.NewServer(cm, qm, grpc.InfoConfig{})
+	svr := v1alpha1.NewServer(cm, qm, grpc.InfoConfig{})
 	resp, err := svr.GetMicroVM(context.Background(), &mvm1.GetMicroVMRequest{Uid: "testuid"})
 	Expect(err).NotTo(HaveOccurred())
 
@@ -477,7 +478,7 @@ func TestServer_ListMicroVMs(t *testing.T) {
 			tc.expect(cm.EXPECT(), qm.EXPECT())
 
 			ctx := context.Background()
-			svr := grpc.NewServer(cm, qm, grpc.InfoConfig{})
+			svr := v1alpha1.NewServer(cm, qm, grpc.InfoConfig{})
 			resp, err := svr.ListMicroVMs(ctx, tc.listReq)
 
 			if tc.expectError {
@@ -568,7 +569,7 @@ func TestServer_ListMicroVMsStream(t *testing.T) {
 			tc.expect(cm.EXPECT(), qm.EXPECT())
 			mockStreamServer := makeMockListStream(ctx, sendChan)
 
-			svr := grpc.NewServer(cm, qm, grpc.InfoConfig{})
+			svr := v1alpha1.NewServer(cm, qm, grpc.InfoConfig{})
 			err := svr.ListMicroVMsStream(tc.listReq, mockStreamServer)
 
 			close(sendChan)
@@ -645,7 +646,7 @@ func TestServer_ServerInfo(t *testing.T) {
 			cm := mock.NewMockMicroVMCommandUseCases(mockCtrl)
 			qm := mock.NewMockMicroVMQueryUseCases(mockCtrl)
 
-			svr := grpc.NewServer(cm, qm, tc.info)
+			svr := v1alpha1.NewServer(cm, qm, tc.info)
 
 			resp, err := svr.ServerInfo(context.Background(), &emptypb.Empty{})
 			Expect(err).NotTo(HaveOccurred())

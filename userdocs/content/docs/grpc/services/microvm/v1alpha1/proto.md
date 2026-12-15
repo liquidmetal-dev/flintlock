@@ -32,7 +32,8 @@ editURL: https://github.com/liquidmetal-dev/flintlock/edit/main/api/services/mic
 <p align="right"><a href="#top">Top</a></p>
 
 ## services/microvm/v1alpha1/microvms.proto
-
+Deprecated: Use flintlock.v1 (api/flintlock/v1/microvm.proto) instead.
+This API is frozen and will be removed in v1.0.0 (#1468).
 
 
 <a name="microvm-services-api-v1alpha1-CreateMicroVMRequest"></a>

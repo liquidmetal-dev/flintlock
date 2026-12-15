@@ -1,6 +1,10 @@
+// Deprecated: Use flintlock.v1 (api/flintlock/v1/exec.proto) instead.
+// This API is frozen and will be removed in v1.0.0 (#1468).
 syntax = "proto3";
 
 package microvmexec.services.api.v1alpha1;
+
+option deprecated = true;
 
 option go_package = "github.com/liquidmetal-dev/flintlock/api/services/microvmexec/v1alpha1";
 
