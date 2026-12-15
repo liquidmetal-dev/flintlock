@@ -644,7 +644,7 @@ Contributors are also welcome to backfill ADRs if they are found to be missing.
 
 # :rocket: :tada: Thanks for reading! :tada: :rocket:
 
-[user-docs]: https://www.liquidmetal.dev/flintlock/
+[user-docs]: https://flintlock.liquidmetal.dev/
 [slack-channel]: https://cloud-native.slack.com/archives/C07B5R5BLBZ
 [quick-start]: ./docs/quick-start.md
 [discussions]: https://github.com/liquidmetal-dev/flintlock/discussions
