@@ -1,0 +1,219 @@
+syntax = "proto3";
+
+package flintlock.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/liquidmetal-dev/flintlock/api/flintlock/v1;flintlockv1";
+
+// SnapshotService provides operations to create and manage snapshots of microvms.
+service SnapshotService {
+  // CreateSnapshot requests a snapshot of a microvm.
+  rpc CreateSnapshot(CreateSnapshotRequest) returns (CreateSnapshotResponse);
+  // GetSnapshot returns a snapshot by UID or by namespace and name.
+  rpc GetSnapshot(GetSnapshotRequest) returns (GetSnapshotResponse);
+  // ListSnapshots returns all snapshots matching the request filters.
+  rpc ListSnapshots(ListSnapshotsRequest) returns (ListSnapshotsResponse);
+  // ListSnapshotsStream streams all snapshots matching the request filters.
+  rpc ListSnapshotsStream(ListSnapshotsStreamRequest) returns (stream ListSnapshotsStreamResponse);
+  // DeleteSnapshot deletes a snapshot by UID or by namespace and name.
+  rpc DeleteSnapshot(DeleteSnapshotRequest) returns (DeleteSnapshotResponse);
+}
+
+// SnapshotAfter selects what happens to the source microvm once the snapshot is taken.
+enum SnapshotAfter {
+  // SNAPSHOT_AFTER_UNSPECIFIED defaults to SNAPSHOT_AFTER_RESUME.
+  SNAPSHOT_AFTER_UNSPECIFIED = 0;
+  // SNAPSHOT_AFTER_RESUME resumes the source microvm.
+  SNAPSHOT_AFTER_RESUME = 1;
+  // SNAPSHOT_AFTER_STOP stops the source microvm. It is not supported yet.
+  SNAPSHOT_AFTER_STOP = 2;
+}
+
+// SnapshotPhase is the lifecycle phase of a snapshot.
+enum SnapshotPhase {
+  // SNAPSHOT_PHASE_UNSPECIFIED indicates the phase is not set.
+  SNAPSHOT_PHASE_UNSPECIFIED = 0;
+  // SNAPSHOT_PHASE_PENDING is a snapshot that has been accepted but not yet started.
+  SNAPSHOT_PHASE_PENDING = 1;
+  // SNAPSHOT_PHASE_QUIESCING is a snapshot whose source microvm is being quiesced.
+  SNAPSHOT_PHASE_QUIESCING = 2;
+  // SNAPSHOT_PHASE_CAPTURING is a snapshot whose memory, device and volume state is being captured.
+  SNAPSHOT_PHASE_CAPTURING = 3;
+  // SNAPSHOT_PHASE_PACKAGING is a snapshot whose captured state is being packaged.
+  SNAPSHOT_PHASE_PACKAGING = 4;
+  // SNAPSHOT_PHASE_PUSHING is a snapshot whose package is being pushed to a registry.
+  SNAPSHOT_PHASE_PUSHING = 5;
+  // SNAPSHOT_PHASE_READY is a snapshot that is complete and can be restored.
+  SNAPSHOT_PHASE_READY = 6;
+  // SNAPSHOT_PHASE_FAILED is a snapshot that has failed. Error contains the reason.
+  SNAPSHOT_PHASE_FAILED = 7;
+}
+
+// MemoryMode selects how the guest memory of a microvm is restored from a snapshot.
+enum MemoryMode {
+  // MEMORY_MODE_UNSPECIFIED uses the default of the provider: FILE for Firecracker and
+  // COPY for Cloud Hypervisor.
+  MEMORY_MODE_UNSPECIFIED = 0;
+  // MEMORY_MODE_FILE maps the snapshot memory file into the guest.
+  MEMORY_MODE_FILE = 1;
+  // MEMORY_MODE_COPY copies the snapshot memory file into the guest memory.
+  MEMORY_MODE_COPY = 2;
+}
+
+// Snapshot represents a snapshot of a microvm.
+message Snapshot {
+  // UID is the server generated unique identifier of the snapshot.
+  string uid = 1;
+  // Name is the optional name of the snapshot. It is unique in its namespace.
+  string name = 2;
+  // Namespace is the namespace of the snapshot. It is the namespace of the source microvm.
+  string namespace = 3;
+  // Source is the microvm the snapshot was taken from.
+  SourceMicroVM source = 4;
+  // Labels allows you to include extra data for the snapshot.
+  map<string, string> labels = 5;
+  // Status is the status of the snapshot.
+  SnapshotStatus status = 6;
+  // CreatedAt indicates the time the snapshot was created at.
+  google.protobuf.Timestamp created_at = 7;
+}
+
+// SourceMicroVM identifies the microvm a snapshot was taken from.
+message SourceMicroVM {
+  // UID is the unique identifier of the microvm.
+  string uid = 1;
+  // Name is the name of the microvm.
+  string name = 2;
+  // Namespace is the namespace of the microvm.
+  string namespace = 3;
+}
+
+// SnapshotStatus contains the status of a snapshot.
+message SnapshotStatus {
+  // Phase is the phase of the snapshot.
+  SnapshotPhase phase = 1;
+  // Error is the error message when the phase is SNAPSHOT_PHASE_FAILED.
+  string error = 2;
+  // LocalPath is the directory of the snapshot on the host when the phase is SNAPSHOT_PHASE_READY.
+  string local_path = 3;
+}
+
+// SnapshotRef references a snapshot by its UID, or by its name and namespace.
+message SnapshotRef {
+  oneof ref {
+    // UID is the unique identifier of the snapshot.
+    string uid = 1;
+    // Named references the snapshot by its name and namespace.
+    NamedRef named = 2;
+  }
+}
+
+// NamedRef references a resource by its name and namespace.
+message NamedRef {
+  // Name is the name of the resource.
+  string name = 1;
+  // Namespace is the namespace of the resource.
+  string namespace = 2;
+}
+
+// SnapshotSource is the source of a microvm that is restored from a snapshot.
+message SnapshotSource {
+  // Snapshot is the snapshot to restore from.
+  SnapshotRef snapshot = 1;
+  // Name is the name of the restored microvm. It is required.
+  string name = 2;
+  // Namespace is the namespace of the restored microvm. It defaults to the namespace of
+  // the source microvm.
+  optional string namespace = 3;
+  // UID is the unique identifier of the restored microvm. If it is not set, one is generated.
+  optional string uid = 4;
+  // Labels are the labels of the restored microvm. If empty, the labels of the source
+  // microvm are used.
+  map<string, string> labels = 5;
+  // Metadata is the metadata of the restored microvm. If empty, the metadata of the source
+  // microvm are used.
+  map<string, string> metadata = 6;
+  // NetworkOverrides replace the host devices of the restored microvm's network interfaces.
+  repeated HostNetworkOverride network_overrides = 7;
+  // MemoryMode selects how the guest memory is restored.
+  MemoryMode memory_mode = 8;
+  // Force skips the compatibility checks that can be skipped. The checks for the VMM type,
+  // CPU architecture and guest-visible CPU configuration are never skipped.
+  bool force = 9;
+}
+
+// HostNetworkOverride replaces the host device of a restored microvm's network interface.
+message HostNetworkOverride {
+  // GuestDeviceName is the name of the network interface in the guest.
+  string guest_device_name = 1;
+  // HostDeviceName is the name of the host device to use for the network interface.
+  string host_device_name = 2;
+}
+
+// CreateSnapshotRequest requests a snapshot of a microvm.
+message CreateSnapshotRequest {
+  // SourceUID is the UID of the microvm to snapshot.
+  string source_uid = 1;
+  // Name is the optional name of the snapshot. It must be unique in the namespace of the
+  // source microvm.
+  optional string name = 2;
+  // Labels allows you to include extra data for the snapshot.
+  map<string, string> labels = 3;
+  // After selects what happens to the source microvm once the snapshot is taken. The
+  // default is SNAPSHOT_AFTER_RESUME.
+  SnapshotAfter after = 4;
+}
+
+// CreateSnapshotResponse contains the accepted snapshot record.
+message CreateSnapshotResponse {
+  Snapshot snapshot = 1;
+}
+
+// GetSnapshotRequest fetches a single snapshot.
+message GetSnapshotRequest {
+  SnapshotRef ref = 1;
+}
+
+// GetSnapshotResponse contains the requested snapshot.
+message GetSnapshotResponse {
+  Snapshot snapshot = 1;
+}
+
+// ListSnapshotsRequest filters snapshots to list.
+message ListSnapshotsRequest {
+  // Namespace is the namespace of the snapshots to list.
+  string namespace = 1;
+  // SourceUID optionally limits the list to the snapshots of one microvm.
+  optional string source_uid = 2;
+  // Labels optionally limits the list to the snapshots that have all of these labels.
+  map<string, string> labels = 3;
+}
+
+// ListSnapshotsResponse contains the matching snapshots.
+message ListSnapshotsResponse {
+  repeated Snapshot snapshots = 1;
+}
+
+// ListSnapshotsStreamRequest filters snapshots to stream.
+message ListSnapshotsStreamRequest {
+  // Namespace is the namespace of the snapshots to list.
+  string namespace = 1;
+  // SourceUID optionally limits the list to the snapshots of one microvm.
+  optional string source_uid = 2;
+  // Labels optionally limits the list to the snapshots that have all of these labels.
+  map<string, string> labels = 3;
+}
+
+// ListSnapshotsStreamResponse carries a single snapshot in a list stream.
+message ListSnapshotsStreamResponse {
+  Snapshot snapshot = 1;
+}
+
+// DeleteSnapshotRequest deletes a snapshot.
+message DeleteSnapshotRequest {
+  SnapshotRef ref = 1;
+}
+
+// DeleteSnapshotResponse is returned when a snapshot is deleted.
+message DeleteSnapshotResponse {}

@@ -1,6 +1,10 @@
+// Deprecated: Use flintlock.v1 (api/flintlock/v1/snapshot.proto) instead.
+// This API is frozen and will be removed in v1.0.0 (#1468).
 syntax = "proto3";
 
 package snapshot.services.api.v1alpha1;
+
+option deprecated = true;
 
 import "google/protobuf/empty.proto";
 import "google/api/annotations.proto";

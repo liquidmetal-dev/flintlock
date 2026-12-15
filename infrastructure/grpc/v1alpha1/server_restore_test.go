@@ -1,4 +1,4 @@
-package grpc_test
+package v1alpha1_test
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	coreerrs "github.com/liquidmetal-dev/flintlock/core/errors"
 	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/mock"
 	"github.com/liquidmetal-dev/flintlock/pkg/ptr"
 )
@@ -61,7 +62,7 @@ func TestServer_CreateMicroVM_Restore(t *testing.T) {
 			}, nil
 		})
 
-	svr := grpc.NewServer(cm, qm, grpc.InfoConfig{})
+	svr := v1alpha1.NewServer(cm, qm, grpc.InfoConfig{})
 
 	resp, err := svr.CreateMicroVM(context.Background(), restoreCreateRequest())
 	Expect(err).NotTo(HaveOccurred())
@@ -145,7 +146,7 @@ func TestServer_CreateMicroVM_RestoreErrors(t *testing.T) {
 				cm.EXPECT().CreateMicroVM(gomock.Any(), gomock.Any()).Return(nil, tc.ucErr)
 			}
 
-			svr := grpc.NewServer(cm, qm, grpc.InfoConfig{})
+			svr := v1alpha1.NewServer(cm, qm, grpc.InfoConfig{})
 
 			_, err := svr.CreateMicroVM(context.Background(), tc.req())
 			Expect(err).To(HaveOccurred())

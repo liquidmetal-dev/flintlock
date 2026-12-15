@@ -1,4 +1,4 @@
-package grpc_test
+package v1alpha1_test
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	mvm1 "github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	coreerrs "github.com/liquidmetal-dev/flintlock/core/errors"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/mock"
 )
 
@@ -78,7 +79,7 @@ func TestServer_PauseResumeMicroVM(t *testing.T) {
 				tc.expect(cm.EXPECT(), tc.ucErr)
 			}
 
-			svr := grpc.NewServer(cm, qm, grpc.InfoConfig{})
+			svr := v1alpha1.NewServer(cm, qm, grpc.InfoConfig{})
 			err := tc.call(context.Background(), svr, tc.uid)
 
 			Expect(status.Code(err)).To(Equal(tc.wantCode), "error: %v", err)
@@ -90,7 +91,7 @@ func TestServer_PauseResumeMicroVM_NilRequest(t *testing.T) {
 	RegisterTestingT(t)
 
 	mockCtrl := gomock.NewController(t)
-	svr := grpc.NewServer(mock.NewMockMicroVMCommandUseCases(mockCtrl), mock.NewMockMicroVMQueryUseCases(mockCtrl), grpc.InfoConfig{})
+	svr := v1alpha1.NewServer(mock.NewMockMicroVMCommandUseCases(mockCtrl), mock.NewMockMicroVMQueryUseCases(mockCtrl), grpc.InfoConfig{})
 
 	_, err := svr.PauseMicroVM(context.Background(), nil)
 	Expect(status.Code(err)).To(Equal(codes.InvalidArgument))

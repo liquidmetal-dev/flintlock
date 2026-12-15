@@ -16,6 +16,8 @@ import (
 	"github.com/liquidmetal-dev/flintlock/infrastructure/controllers"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/godisk"
 	microvmgrpc "github.com/liquidmetal-dev/flintlock/infrastructure/grpc"
+	grpcv1 "github.com/liquidmetal-dev/flintlock/infrastructure/grpc/v1"
+	grpcv1alpha1 "github.com/liquidmetal-dev/flintlock/infrastructure/grpc/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/hostinfo"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/microvm"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network"
@@ -71,26 +73,50 @@ func InitializeSnapshotController(app application.App, ports *ports.Collection) 
 	return nil
 }
 
+func InitializeV1GRPCServer(cfg *config.Config, app application.App, startTime time.Time) ports.MicroVMV1GRPCService {
+	wire.Build(grpcv1.NewServer, queryUCFromApp, commandUCFromApp, infoConfig)
+
+	return nil
+}
+
+func InitializeV1SnapshotGRPCServer(app application.App) ports.SnapshotV1GRPCService {
+	wire.Build(grpcv1.NewSnapshotServer, snapshotQueryUCFromApp, snapshotCommandUCFromApp)
+
+	return nil
+}
+
+func InitializeV1ExecGRPCServer(app application.App) ports.MicroVMExecV1GRPCService {
+	wire.Build(grpcv1.NewExecServer, queryUCFromApp)
+
+	return nil
+}
+
+func InitializeV1SSHProxyGRPCServer(app application.App) ports.MicroVMSSHProxyV1GRPCService {
+	wire.Build(grpcv1.NewSSHProxyServer, queryUCFromApp)
+
+	return nil
+}
+
 func InitializeGRPCServer(cfg *config.Config, app application.App, startTime time.Time) ports.MicroVMGRPCService {
-	wire.Build(microvmgrpc.NewServer, queryUCFromApp, commandUCFromApp, infoConfig)
+	wire.Build(grpcv1alpha1.NewServer, queryUCFromApp, commandUCFromApp, infoConfig)
 
 	return nil
 }
 
 func InitializeSnapshotGRPCServer(app application.App) ports.SnapshotGRPCService {
-	wire.Build(microvmgrpc.NewSnapshotServer, snapshotQueryUCFromApp, snapshotCommandUCFromApp)
+	wire.Build(grpcv1alpha1.NewSnapshotServer, snapshotQueryUCFromApp, snapshotCommandUCFromApp)
 
 	return nil
 }
 
 func InitializeExecGRPCServer(app application.App) ports.MicroVMExecGRPCService {
-	wire.Build(microvmgrpc.NewExecServer, queryUCFromApp)
+	wire.Build(grpcv1alpha1.NewExecServer, queryUCFromApp)
 
 	return nil
 }
 
 func InitializeSSHProxyGRPCServer(app application.App) ports.MicroVMSSHProxyGRPCService {
-	wire.Build(microvmgrpc.NewSSHProxyServer, queryUCFromApp)
+	wire.Build(grpcv1alpha1.NewSSHProxyServer, queryUCFromApp)
 
 	return nil
 }

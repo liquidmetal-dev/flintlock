@@ -1,9 +1,8 @@
-package grpc
+package v1alpha1
 
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -14,29 +13,17 @@ import (
 	"github.com/liquidmetal-dev/flintlock/api/types"
 	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
+	grpccommon "github.com/liquidmetal-dev/flintlock/infrastructure/grpc"
 	"github.com/liquidmetal-dev/flintlock/internal/version"
 	"github.com/liquidmetal-dev/flintlock/pkg/log"
 	"github.com/liquidmetal-dev/flintlock/pkg/validation"
 )
 
-// InfoConfig carries the runtime facts ServerInfo needs beyond what's
-// already available as internal/version package vars: when the server
-// started, and whether/where the guest-agent exec and ssh-proxy services
-// are registered.
-type InfoConfig struct {
-	StartTime       time.Time
-	ExecEnabled     bool
-	SSHProxyEnabled bool
-	// GRPCAPIEndpoint is the listen address shared by the exec and ssh-proxy
-	// services, when enabled.
-	GRPCAPIEndpoint string
-}
-
 // NewServer creates a new server instance.
 func NewServer(
 	commandUC ports.MicroVMCommandUseCases,
 	queryUC ports.MicroVMQueryUseCases,
-	info InfoConfig,
+	info grpccommon.InfoConfig,
 ) ports.MicroVMGRPCService {
 	return &server{
 		commandUC: commandUC,
@@ -48,7 +35,7 @@ func NewServer(
 type server struct {
 	commandUC ports.MicroVMCommandUseCases
 	queryUC   ports.MicroVMQueryUseCases
-	info      InfoConfig
+	info      grpccommon.InfoConfig
 }
 
 func (s *server) CreateMicroVM(
@@ -112,7 +99,7 @@ func (s *server) restoreMicroVM(
 	if err != nil {
 		logger.Errorf("failed to restore microvm: %s", err)
 
-		return nil, useCaseError("restoring microvm", err)
+		return nil, grpccommon.UseCaseError("restoring microvm", err)
 	}
 
 	return createMicroVMResponse(createdModel), nil
@@ -164,7 +151,7 @@ func (s *server) PauseMicroVM(ctx context.Context, req *mvmv1.PauseMicroVMReques
 	if err := s.commandUC.PauseMicroVM(ctx, req.GetUid()); err != nil {
 		logger.Errorf("failed to pause microvm: %s", err)
 
-		return nil, useCaseError("pausing microvm", err)
+		return nil, grpccommon.UseCaseError("pausing microvm", err)
 	}
 
 	return &emptypb.Empty{}, nil
@@ -185,7 +172,7 @@ func (s *server) ResumeMicroVM(ctx context.Context, req *mvmv1.ResumeMicroVMRequ
 	if err := s.commandUC.ResumeMicroVM(ctx, req.GetUid()); err != nil {
 		logger.Errorf("failed to resume microvm: %s", err)
 
-		return nil, useCaseError("resuming microvm", err)
+		return nil, grpccommon.UseCaseError("resuming microvm", err)
 	}
 
 	return &emptypb.Empty{}, nil
@@ -316,15 +303,7 @@ func (s *server) ListMicroVMsStream(
 }
 
 func (s *server) ServerInfo(_ context.Context, _ *emptypb.Empty) (*mvmv1.ServerInfoResponse, error) {
-	// StartTime may be unset (e.g. a server constructed directly rather than
-	// via the usual wiring) or, in principle, in the future; guard against
-	// both so we never report a bogus multi-decade or negative uptime.
-	var uptime time.Duration
-	if !s.info.StartTime.IsZero() {
-		if elapsed := time.Since(s.info.StartTime); elapsed > 0 {
-			uptime = elapsed
-		}
-	}
+	uptime := grpccommon.ServerUptime(s.info.StartTime)
 
 	resp := &mvmv1.ServerInfoResponse{
 		Version: &mvmv1.VersionInfo{

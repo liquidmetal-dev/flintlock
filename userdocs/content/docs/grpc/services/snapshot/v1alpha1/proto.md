@@ -30,7 +30,8 @@ editURL: https://github.com/liquidmetal-dev/flintlock/edit/main/api/services/sna
 <p align="right"><a href="#top">Top</a></p>
 
 ## services/snapshot/v1alpha1/snapshots.proto
-
+Deprecated: Use flintlock.v1 (api/flintlock/v1/snapshot.proto) instead.
+This API is frozen and will be removed in v1.0.0 (#1468).
 
 
 <a name="snapshot-services-api-v1alpha1-CreateSnapshotRequest"></a>

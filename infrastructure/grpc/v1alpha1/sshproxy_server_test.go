@@ -1,4 +1,4 @@
-package grpc_test
+package v1alpha1_test
 
 import (
 	"bufio"
@@ -16,7 +16,7 @@ import (
 
 	mvmsshproxyv1 "github.com/liquidmetal-dev/flintlock/api/services/microvmsshproxy/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/core/models"
-	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/mock"
 )
 
@@ -31,7 +31,7 @@ func TestSSHProxyServer_SSHProxy_FirstMessageMustSetUid(t *testing.T) {
 		Payload: &mvmsshproxyv1.SSHProxyRequest_Data{Data: []byte("too early")},
 	})
 
-	svr := grpc.NewSSHProxyServer(qm)
+	svr := v1alpha1.NewSSHProxyServer(qm)
 	err := svr.SSHProxy(stream)
 
 	Expect(err).To(HaveOccurred())
@@ -49,7 +49,7 @@ func TestSSHProxyServer_SSHProxy_GetMicroVMError(t *testing.T) {
 		Payload: &mvmsshproxyv1.SSHProxyRequest_Uid{Uid: "vm1"},
 	})
 
-	svr := grpc.NewSSHProxyServer(qm)
+	svr := v1alpha1.NewSSHProxyServer(qm)
 	err := svr.SSHProxy(stream)
 
 	Expect(err).To(HaveOccurred())
@@ -96,7 +96,7 @@ func TestSSHProxyServer_SSHProxy_Preconditions(t *testing.T) {
 				Payload: &mvmsshproxyv1.SSHProxyRequest_Uid{Uid: "vm1"},
 			})
 
-			svr := grpc.NewSSHProxyServer(qm)
+			svr := v1alpha1.NewSSHProxyServer(qm)
 			err := svr.SSHProxy(stream)
 
 			Expect(err).To(HaveOccurred())
@@ -208,7 +208,7 @@ func TestSSHProxyServer_SSHProxy_PreservesResponseAfterClientEOF(t *testing.T) {
 	// to respond, unlike TestSSHProxyServer_SSHProxy_EchoRoundtripThenClientEOF.
 	stream.pushErr(io.EOF)
 
-	svr := grpc.NewSSHProxyServer(qm)
+	svr := v1alpha1.NewSSHProxyServer(qm)
 
 	done := make(chan error, 1)
 	go func() { done <- svr.SSHProxy(stream) }()
@@ -249,7 +249,7 @@ func TestSSHProxyServer_SSHProxy_EchoRoundtripThenClientEOF(t *testing.T) {
 		Payload: &mvmsshproxyv1.SSHProxyRequest_Data{Data: []byte("ping")},
 	})
 
-	svr := grpc.NewSSHProxyServer(qm)
+	svr := v1alpha1.NewSSHProxyServer(qm)
 
 	done := make(chan error, 1)
 	go func() { done <- svr.SSHProxy(stream) }()

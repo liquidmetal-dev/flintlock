@@ -14,6 +14,8 @@ import (
 	"github.com/liquidmetal-dev/flintlock/infrastructure/controllers"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/godisk"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc/v1"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/hostinfo"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/microvm"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/network"
@@ -97,30 +99,57 @@ func InitializeSnapshotController(app application.App, ports2 *ports.Collection)
 	return snapshotController
 }
 
+func InitializeV1GRPCServer(cfg *config.Config, app application.App, startTime time.Time) ports.MicroVMV1GRPCService {
+	microVMCommandUseCases := commandUCFromApp(app)
+	microVMQueryUseCases := queryUCFromApp(app)
+	grpcInfoConfig := infoConfig(cfg, startTime)
+	microVMV1GRPCService := v1.NewServer(microVMCommandUseCases, microVMQueryUseCases, grpcInfoConfig)
+	return microVMV1GRPCService
+}
+
+func InitializeV1SnapshotGRPCServer(app application.App) ports.SnapshotV1GRPCService {
+	snapshotCommandUseCases := snapshotCommandUCFromApp(app)
+	snapshotQueryUseCases := snapshotQueryUCFromApp(app)
+	snapshotV1GRPCService := v1.NewSnapshotServer(snapshotCommandUseCases, snapshotQueryUseCases)
+	return snapshotV1GRPCService
+}
+
+func InitializeV1ExecGRPCServer(app application.App) ports.MicroVMExecV1GRPCService {
+	microVMQueryUseCases := queryUCFromApp(app)
+	microVMExecV1GRPCService := v1.NewExecServer(microVMQueryUseCases)
+	return microVMExecV1GRPCService
+}
+
+func InitializeV1SSHProxyGRPCServer(app application.App) ports.MicroVMSSHProxyV1GRPCService {
+	microVMQueryUseCases := queryUCFromApp(app)
+	microVMSSHProxyV1GRPCService := v1.NewSSHProxyServer(microVMQueryUseCases)
+	return microVMSSHProxyV1GRPCService
+}
+
 func InitializeGRPCServer(cfg *config.Config, app application.App, startTime time.Time) ports.MicroVMGRPCService {
 	microVMCommandUseCases := commandUCFromApp(app)
 	microVMQueryUseCases := queryUCFromApp(app)
 	grpcInfoConfig := infoConfig(cfg, startTime)
-	microVMGRPCService := grpc.NewServer(microVMCommandUseCases, microVMQueryUseCases, grpcInfoConfig)
+	microVMGRPCService := v1alpha1.NewServer(microVMCommandUseCases, microVMQueryUseCases, grpcInfoConfig)
 	return microVMGRPCService
 }
 
 func InitializeSnapshotGRPCServer(app application.App) ports.SnapshotGRPCService {
 	snapshotCommandUseCases := snapshotCommandUCFromApp(app)
 	snapshotQueryUseCases := snapshotQueryUCFromApp(app)
-	snapshotGRPCService := grpc.NewSnapshotServer(snapshotCommandUseCases, snapshotQueryUseCases)
+	snapshotGRPCService := v1alpha1.NewSnapshotServer(snapshotCommandUseCases, snapshotQueryUseCases)
 	return snapshotGRPCService
 }
 
 func InitializeExecGRPCServer(app application.App) ports.MicroVMExecGRPCService {
 	microVMQueryUseCases := queryUCFromApp(app)
-	microVMExecGRPCService := grpc.NewExecServer(microVMQueryUseCases)
+	microVMExecGRPCService := v1alpha1.NewExecServer(microVMQueryUseCases)
 	return microVMExecGRPCService
 }
 
 func InitializeSSHProxyGRPCServer(app application.App) ports.MicroVMSSHProxyGRPCService {
 	microVMQueryUseCases := queryUCFromApp(app)
-	microVMSSHProxyGRPCService := grpc.NewSSHProxyServer(microVMQueryUseCases)
+	microVMSSHProxyGRPCService := v1alpha1.NewSSHProxyServer(microVMQueryUseCases)
 	return microVMSSHProxyGRPCService
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	flintlockv1 "github.com/liquidmetal-dev/flintlock/api/flintlock/v1"
 	mvmv1 "github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	mvmexecv1 "github.com/liquidmetal-dev/flintlock/api/services/microvmexec/v1alpha1"
 	mvmsshproxyv1 "github.com/liquidmetal-dev/flintlock/api/services/microvmsshproxy/v1alpha1"
@@ -68,22 +69,42 @@ const (
 	MicroVMStatePaused     MicroVMState = "paused"
 )
 
-// MicroVMGRPCService is a port for a microvm grpc service.
+// MicroVMV1GRPCService is a port for the flintlock.v1 MicroVMService gRPC service.
+type MicroVMV1GRPCService interface {
+	flintlockv1.MicroVMServiceServer
+}
+
+// MicroVMExecV1GRPCService is a port for the flintlock.v1 MicroVMExecService gRPC service.
+type MicroVMExecV1GRPCService interface {
+	flintlockv1.MicroVMExecServiceServer
+}
+
+// MicroVMSSHProxyV1GRPCService is a port for the flintlock.v1 MicroVMSSHProxyService gRPC service.
+type MicroVMSSHProxyV1GRPCService interface {
+	flintlockv1.MicroVMSSHProxyServiceServer
+}
+
+// SnapshotV1GRPCService is a port for the flintlock.v1 SnapshotService gRPC service.
+type SnapshotV1GRPCService interface {
+	flintlockv1.SnapshotServiceServer
+}
+
+// MicroVMGRPCService is a port for the deprecated v1alpha1 microvm grpc service (#1468).
 type MicroVMGRPCService interface {
 	mvmv1.MicroVMServer
 }
 
-// MicroVMExecGRPCService is a port for the microvm exec-over-guest-agent grpc service.
+// MicroVMExecGRPCService is a port for the deprecated v1alpha1 microvm exec grpc service (#1468).
 type MicroVMExecGRPCService interface {
 	mvmexecv1.MicroVMExecServer
 }
 
-// MicroVMSSHProxyGRPCService is a port for the microvm ssh-proxy-over-guest-agent grpc service.
+// MicroVMSSHProxyGRPCService is a port for the deprecated v1alpha1 microvm ssh-proxy grpc service (#1468).
 type MicroVMSSHProxyGRPCService interface {
 	mvmsshproxyv1.MicroVMSSHProxyServer
 }
 
-// SnapshotGRPCService is a port for the snapshot grpc service.
+// SnapshotGRPCService is a port for the deprecated v1alpha1 snapshot grpc service (#1468).
 type SnapshotGRPCService interface {
 	snapv1.SnapshotServiceServer
 }

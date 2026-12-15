@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/reflection"
 
+	flintlockv1 "github.com/liquidmetal-dev/flintlock/api/flintlock/v1"
 	mvmv1 "github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	mvmexecv1 "github.com/liquidmetal-dev/flintlock/api/services/microvmexec/v1alpha1"
 	mvmsshproxyv1 "github.com/liquidmetal-dev/flintlock/api/services/microvmsshproxy/v1alpha1"
@@ -212,6 +213,19 @@ func serveAPI(ctx context.Context, cfg *config.Config, shared *SharedApp, startT
 
 	grpcServer := grpc.NewServer(serverOpts...)
 
+	// Register consolidated flintlock.v1 services.
+	flintlockv1.RegisterMicroVMServiceServer(grpcServer, inject.InitializeV1GRPCServer(cfg, app, startTime))
+	flintlockv1.RegisterSnapshotServiceServer(grpcServer, inject.InitializeV1SnapshotGRPCServer(app))
+
+	if cfg.EnableExecAPI {
+		flintlockv1.RegisterMicroVMExecServiceServer(grpcServer, inject.InitializeV1ExecGRPCServer(app))
+	}
+
+	if cfg.EnableSSHProxyAPI {
+		flintlockv1.RegisterMicroVMSSHProxyServiceServer(grpcServer, inject.InitializeV1SSHProxyGRPCServer(app))
+	}
+
+	// Register deprecated v1alpha1 services on the same listener until v1.0.0 (#1468).
 	mvmv1.RegisterMicroVMServer(grpcServer, server)
 	snapv1.RegisterSnapshotServiceServer(grpcServer, inject.InitializeSnapshotGRPCServer(app))
 

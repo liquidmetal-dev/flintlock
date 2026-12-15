@@ -1,4 +1,4 @@
-package grpc_test
+package v1alpha1_test
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 	coreerrs "github.com/liquidmetal-dev/flintlock/core/errors"
 	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
-	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/mock"
 	"github.com/liquidmetal-dev/flintlock/pkg/ptr"
 )
@@ -37,7 +37,7 @@ func newSnapshotTestServer(t *testing.T) (
 	commandUC := mock.NewMockSnapshotCommandUseCases(mockCtrl)
 	queryUC := mock.NewMockSnapshotQueryUseCases(mockCtrl)
 
-	return grpc.NewSnapshotServer(commandUC, queryUC), commandUC, queryUC
+	return v1alpha1.NewSnapshotServer(commandUC, queryUC), commandUC, queryUC
 }
 
 func testSnapshot() *models.Snapshot {

@@ -1,4 +1,4 @@
-package grpc_test
+package v1alpha1_test
 
 import (
 	"bufio"
@@ -18,7 +18,7 @@ import (
 
 	mvmexecv1 "github.com/liquidmetal-dev/flintlock/api/services/microvmexec/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/core/models"
-	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/grpc/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/mock"
 )
 
@@ -33,7 +33,7 @@ func TestExecServer_ExecCommand_FirstMessageMustBeStart(t *testing.T) {
 		Payload: &mvmexecv1.ExecCommandRequest_Stdin{Stdin: []byte("too early")},
 	})
 
-	svr := grpc.NewExecServer(qm)
+	svr := v1alpha1.NewExecServer(qm)
 	err := svr.ExecCommand(stream)
 
 	Expect(err).To(HaveOccurred())
@@ -60,7 +60,7 @@ func TestExecServer_ExecCommand_InvalidStart(t *testing.T) {
 				Payload: &mvmexecv1.ExecCommandRequest_Start{Start: tc.start},
 			})
 
-			svr := grpc.NewExecServer(qm)
+			svr := v1alpha1.NewExecServer(qm)
 			err := svr.ExecCommand(stream)
 
 			Expect(err).To(HaveOccurred())
@@ -80,7 +80,7 @@ func TestExecServer_ExecCommand_GetMicroVMError(t *testing.T) {
 		Payload: &mvmexecv1.ExecCommandRequest_Start{Start: &mvmexecv1.ExecStart{Uid: "vm1", Cmd: "uname"}},
 	})
 
-	svr := grpc.NewExecServer(qm)
+	svr := v1alpha1.NewExecServer(qm)
 	err := svr.ExecCommand(stream)
 
 	Expect(err).To(HaveOccurred())
@@ -127,7 +127,7 @@ func TestExecServer_ExecCommand_Preconditions(t *testing.T) {
 				Payload: &mvmexecv1.ExecCommandRequest_Start{Start: &mvmexecv1.ExecStart{Uid: "vm1", Cmd: "uname"}},
 			})
 
-			svr := grpc.NewExecServer(qm)
+			svr := v1alpha1.NewExecServer(qm)
 			err := svr.ExecCommand(stream)
 
 			Expect(err).To(HaveOccurred())
@@ -207,7 +207,7 @@ func TestExecServer_ExecCommand_HappyPath(t *testing.T) {
 		Payload: &mvmexecv1.ExecCommandRequest_Start{Start: &mvmexecv1.ExecStart{Uid: "vm1", Cmd: "uname"}},
 	})
 
-	svr := grpc.NewExecServer(qm)
+	svr := v1alpha1.NewExecServer(qm)
 	err := svr.ExecCommand(stream)
 
 	Expect(err).NotTo(HaveOccurred())
@@ -261,7 +261,7 @@ func TestExecServer_ExecCommand_StdinRoundtrip(t *testing.T) {
 		Payload: &mvmexecv1.ExecCommandRequest_StdinEof{StdinEof: true},
 	})
 
-	svr := grpc.NewExecServer(qm)
+	svr := v1alpha1.NewExecServer(qm)
 
 	done := make(chan error, 1)
 	go func() { done <- svr.ExecCommand(stream) }()
@@ -309,7 +309,7 @@ func TestExecServer_ExecCommand_ContextCancellationClosesSession(t *testing.T) {
 		Payload: &mvmexecv1.ExecCommandRequest_Start{Start: &mvmexecv1.ExecStart{Uid: "vm1", Cmd: "sleep", Args: []string{"3600"}}},
 	})
 
-	svr := grpc.NewExecServer(qm)
+	svr := v1alpha1.NewExecServer(qm)
 
 	done := make(chan error, 1)
 	go func() { done <- svr.ExecCommand(stream) }()

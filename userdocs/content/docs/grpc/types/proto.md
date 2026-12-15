@@ -60,7 +60,8 @@ editURL: https://github.com/liquidmetal-dev/flintlock/edit/main/api/types/microv
 <p align="right"><a href="#top">Top</a></p>
 
 ## types/microvm.proto
-
+Deprecated: Use flintlock.v1 (api/flintlock/v1/microvm.proto) instead.
+This unversioned types package is frozen and will be removed in v1.0.0 (#1468).
 
 
 <a name="flintlock-types-Balloon"></a>
@@ -548,7 +549,8 @@ VolumeMode selects how a volume is provisioned.
 <p align="right"><a href="#top">Top</a></p>
 
 ## types/snapshot.proto
-
+Deprecated: Use flintlock.v1 (api/flintlock/v1/snapshot.proto) instead.
+This unversioned types package is frozen and will be removed in v1.0.0 (#1468).
 
 
 <a name="flintlock-types-HostNetworkOverride"></a>

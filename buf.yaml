@@ -7,21 +7,67 @@ deps:
   - buf.build/grpc-ecosystem/grpc-gateway
 lint:
   use:
-    - BASIC
-    - FILE_LOWER_SNAKE_CASE
-  except:
-    - ENUM_NO_ALLOW_ALIAS
-    - IMPORT_NO_PUBLIC
-    - IMPORT_USED
-    - PACKAGE_DIRECTORY_MATCH
-    - PACKAGE_SAME_DIRECTORY
-    - PACKAGE_SAME_CSHARP_NAMESPACE
-    - PACKAGE_SAME_GO_PACKAGE
-    - PACKAGE_SAME_JAVA_MULTIPLE_FILES
-    - PACKAGE_SAME_JAVA_PACKAGE
-    - PACKAGE_SAME_PHP_NAMESPACE
-    - PACKAGE_SAME_RUBY_PACKAGE
-    - PACKAGE_SAME_SWIFT_PREFIX
+    - STANDARD
+  # Legacy v1alpha1 services and unversioned types are frozen and deprecated (#1468).
+  # flintlock.v1 under api/flintlock/v1 is enforced against the full STANDARD ruleset.
+  ignore_only:
+    ENUM_NO_ALLOW_ALIAS:
+      - api/services
+      - api/types
+    ENUM_VALUE_PREFIX:
+      - api/services
+      - api/types
+    ENUM_ZERO_VALUE_SUFFIX:
+      - api/services
+      - api/types
+    IMPORT_NO_PUBLIC:
+      - api/services
+      - api/types
+    IMPORT_USED:
+      - api/services
+      - api/types
+    PACKAGE_DIRECTORY_MATCH:
+      - api/services
+      - api/types
+    PACKAGE_SAME_DIRECTORY:
+      - api/services
+      - api/types
+    PACKAGE_SAME_CSHARP_NAMESPACE:
+      - api/services
+      - api/types
+    PACKAGE_SAME_GO_PACKAGE:
+      - api/services
+      - api/types
+    PACKAGE_SAME_JAVA_MULTIPLE_FILES:
+      - api/services
+      - api/types
+    PACKAGE_SAME_JAVA_PACKAGE:
+      - api/services
+      - api/types
+    PACKAGE_SAME_PHP_NAMESPACE:
+      - api/services
+      - api/types
+    PACKAGE_SAME_RUBY_PACKAGE:
+      - api/services
+      - api/types
+    PACKAGE_SAME_SWIFT_PREFIX:
+      - api/services
+      - api/types
+    PACKAGE_VERSION_SUFFIX:
+      - api/services
+      - api/types
+    RPC_REQUEST_RESPONSE_UNIQUE:
+      - api/services
+      - api/types
+    RPC_REQUEST_STANDARD_NAME:
+      - api/services
+      - api/types
+    RPC_RESPONSE_STANDARD_NAME:
+      - api/services
+      - api/types
+    SERVICE_SUFFIX:
+      - api/services
+      - api/types
 breaking:
   use:
     - FILE
