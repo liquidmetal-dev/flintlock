@@ -82,6 +82,23 @@ issues:
       linters:
         - goerr113
         - mnd
+        # The e2e tests share the thinpool, the bridge and the ports of the
+        # host, so they cannot run in parallel.
+        - paralleltest
+        # The e2e tests register their flags from init, before the test
+        # flags are parsed.
+        - gochecknoinits
+    # The registry log lines in the e2e harness are kept as the registry
+    # wrote them, so they are longer than the line limit.
+    - path: test/e2e/harness_test.go
+      source: '"time":'
+      linters:
+        - lll
+    # The e2e tests dot-import gomega, as is conventional for gomega.
+    - path: test/e2e/
+      text: "dot-imports"
+      linters:
+        - revive
     # remove this once https://github.com/golangci/golangci-lint/issues/2649 is closed
     - path: /
       linters:

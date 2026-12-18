@@ -4,7 +4,6 @@
 package e2e_test
 
 import (
-	"context"
 	"fmt"
 	"log"
 	"os"
@@ -68,6 +67,7 @@ func testPauseResume(
 	vmm ports.MicroVMService,
 	apiSocketFile, mvmID, mvmNS string,
 ) {
+	t.Helper()
 	RegisterTestingT(t)
 
 	if environmentLeftRunning {
@@ -140,7 +140,7 @@ func testPauseResume(
 	Expect(err).NotTo(HaveOccurred())
 
 	vm := &models.MicroVM{ID: *vmid}
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err = u.ConsoleMarker(microVMPath, provider, mvmID, mvmNS)
 	Expect(err).To(HaveOccurred(), "the guest has booted before it was paused, its boot cannot show that it runs again")
@@ -158,7 +158,8 @@ func testPauseResume(
 	// before Pause succeeds. Check again now that it is paused: a marker
 	// written before Pause cannot show that the guest runs after Resume.
 	_, err = u.ConsoleMarker(microVMPath, provider, mvmID, mvmNS)
-	Expect(err).To(HaveOccurred(), "the guest finished its boot before Pause succeeded, its boot cannot show that it runs again")
+	Expect(err).To(HaveOccurred(),
+		"the guest finished its boot before Pause succeeded, its boot cannot show that it runs again")
 
 	log.Printf("TEST STEP: checking that the console of the paused guest stays at %d bytes for %s", consoleSize, pausedFor)
 	Consistently(func() int64 {
