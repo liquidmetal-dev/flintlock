@@ -345,8 +345,9 @@ this line is not JSON
 
 func TestRequestsFromLog(t *testing.T) {
 	const (
-		kernelImage  = "127.0.0.1:5050/liquidmetal-dev/flintlock-kernel:5.10.77"
-		kernelBlob   = "/v2/liquidmetal-dev/flintlock-kernel/blobs/sha256:ac7c335c24f68ce5f1cae03eabedcecd29326badf138a8e0c8457c710364246b"
+		kernelImage = "127.0.0.1:5050/liquidmetal-dev/flintlock-kernel:5.10.77"
+		kernelBlob  = "/v2/liquidmetal-dev/flintlock-kernel/blobs/" +
+			"sha256:ac7c335c24f68ce5f1cae03eabedcecd29326badf138a8e0c8457c710364246b"
 		kernelByTag  = "/v2/liquidmetal-dev/flintlock-kernel/manifests/5.10.77"
 		rootImage    = "127.0.0.1:5050/liquidmetal-dev/capmvm-k8s-os:1.23.5"
 		rootByTag    = "/v2/liquidmetal-dev/capmvm-k8s-os/manifests/1.23.5"
@@ -1283,11 +1284,13 @@ func TestDeleteAndWaitMicroVMWhichIsGone(t *testing.T) {
 	client := &fakeMicroVMClient{deleteErr: errors.New("microvm spec uid0 not found")}
 	stateDir := filepath.Join(t.TempDir(), "uid0")
 
-	g.Expect(u.DeleteAndWait(client, "ns0", "uid0", stateDir, 200*time.Millisecond, 10*time.Millisecond, 50*time.Millisecond)).To(Succeed())
+	g.Expect(u.DeleteAndWait(client, "ns0", "uid0", stateDir,
+		200*time.Millisecond, 10*time.Millisecond, 50*time.Millisecond)).To(Succeed())
 }
 
 func TestConsoleLine(t *testing.T) {
-	const panicLine = "[    1.204911] Kernel panic - not syncing: No working init found.  Try passing init= option to kernel."
+	const panicLine = "[    1.204911] Kernel panic - not syncing: No working init found.  " +
+		"Try passing init= option to kernel."
 
 	tt := []struct {
 		name      string
@@ -1704,7 +1707,8 @@ func TestVerifyVirtioFSD(t *testing.T) {
 }
 
 func TestParseOverlayContract(t *testing.T) {
-	const contract = "flintlock-overlay-init: contract=1 base=/dev/vda base_fs=erofs rw=/dev/vdb rw_fs=ext4 init=/sbin/init"
+	const contract = "flintlock-overlay-init: contract=1 base=/dev/vda base_fs=erofs " +
+		"rw=/dev/vdb rw_fs=ext4 init=/sbin/init"
 
 	tt := []struct {
 		name      string
@@ -1813,7 +1817,8 @@ func TestOverlayContractIsOverlay(t *testing.T) {
 func TestConsoleOverlayContract(t *testing.T) {
 	g := NewWithT(t)
 
-	const contract = "flintlock-overlay-init: contract=1 base=/dev/vda base_fs=erofs rw=/dev/vdb rw_fs=ext4 init=/sbin/init"
+	const contract = "flintlock-overlay-init: contract=1 base=/dev/vda base_fs=erofs " +
+		"rw=/dev/vdb rw_fs=ext4 init=/sbin/init"
 
 	dir := t.TempDir()
 	console := "[    0.000000] Linux version 6.1.0\r\n" +
@@ -1856,7 +1861,8 @@ func TestOverlayKernels(t *testing.T) {
 	}
 
 	g.Expect(names).To(ConsistOf("firecracker-5.10", "firecracker-6.1", "cloudhypervisor-6.2"))
-	g.Expect(namespaces).To(ConsistOf("firecracker-overlay-5-10", "firecracker-overlay-6-1", "cloudhypervisor-overlay-6-2"))
+	g.Expect(namespaces).To(ConsistOf(
+		"firecracker-overlay-5-10", "firecracker-overlay-6-1", "cloudhypervisor-overlay-6-2"))
 }
 
 func TestOverlayPaths(t *testing.T) {
@@ -1919,7 +1925,9 @@ func TestOverlayBaseDigest(t *testing.T) {
 
 // writeOverlayBase writes a base with the layout of the state root, and
 // returns the state root and the link to the base of a microvm.
-func writeOverlayBase(g Gomega, content string, mode os.FileMode) (string, string) {
+func writeOverlayBase(g Gomega, mode os.FileMode) (string, string) {
+	const content = "the base"
+
 	stateRoot, err := os.MkdirTemp("", "e2e-state-root-")
 	g.Expect(err).NotTo(HaveOccurred())
 
@@ -1940,7 +1948,7 @@ func writeOverlayBase(g Gomega, content string, mode os.FileMode) (string, strin
 func TestVerifyOverlayBase(t *testing.T) {
 	g := NewWithT(t)
 
-	stateRoot, baseLink := writeOverlayBase(g, "the base", 0o400)
+	stateRoot, baseLink := writeOverlayBase(g, 0o400)
 	t.Cleanup(func() { _ = os.RemoveAll(stateRoot) })
 
 	base, err := u.VerifyOverlayBase(stateRoot, baseLink)
@@ -1978,13 +1986,13 @@ func TestVerifyOverlayBaseRejects(t *testing.T) {
 		{
 			name: "base which is writable",
 			setup: func(g Gomega) (string, string) {
-				return writeOverlayBase(g, "the base", 0o600)
+				return writeOverlayBase(g, 0o600)
 			},
 		},
 		{
 			name: "base whose sha256 is not its name",
 			setup: func(g Gomega) (string, string) {
-				stateRoot, baseLink := writeOverlayBase(g, "the base", 0o400)
+				stateRoot, baseLink := writeOverlayBase(g, 0o400)
 
 				basePath, err := filepath.EvalSymlinks(baseLink)
 				g.Expect(err).NotTo(HaveOccurred())
@@ -1998,7 +2006,7 @@ func TestVerifyOverlayBaseRejects(t *testing.T) {
 		{
 			name: "link which is a file",
 			setup: func(g Gomega) (string, string) {
-				stateRoot, baseLink := writeOverlayBase(g, "the base", 0o400)
+				stateRoot, baseLink := writeOverlayBase(g, 0o400)
 				g.Expect(os.Remove(baseLink)).To(Succeed())
 				g.Expect(os.WriteFile(baseLink, []byte("the base"), 0o400)).To(Succeed())
 
@@ -2008,7 +2016,7 @@ func TestVerifyOverlayBaseRejects(t *testing.T) {
 		{
 			name: "link to a file outside of the bases directory",
 			setup: func(g Gomega) (string, string) {
-				stateRoot, baseLink := writeOverlayBase(g, "the base", 0o400)
+				stateRoot, baseLink := writeOverlayBase(g, 0o400)
 
 				basePath, err := filepath.EvalSymlinks(baseLink)
 				g.Expect(err).NotTo(HaveOccurred())
@@ -2024,7 +2032,7 @@ func TestVerifyOverlayBaseRejects(t *testing.T) {
 		{
 			name: "no link",
 			setup: func(g Gomega) (string, string) {
-				stateRoot, baseLink := writeOverlayBase(g, "the base", 0o400)
+				stateRoot, baseLink := writeOverlayBase(g, 0o400)
 				g.Expect(os.Remove(baseLink)).To(Succeed())
 
 				return stateRoot, baseLink
@@ -2753,7 +2761,9 @@ func TestRequestsOfTheSnapshotHelpersHaveADeadline(t *testing.T) {
 			microvms := &fakeMicroVMClient{}
 			tc.request(snapshots, microvms)
 
-			deadlines := append(snapshots.deadlines, microvms.deadlines...)
+			deadlines := make([]time.Duration, 0, len(snapshots.deadlines)+len(microvms.deadlines))
+			deadlines = append(deadlines, snapshots.deadlines...)
+			deadlines = append(deadlines, microvms.deadlines...)
 
 			Expect(deadlines).To(HaveLen(1))
 			Expect(deadlines[0]).To(BeNumerically(">", 0), "the request has no deadline")

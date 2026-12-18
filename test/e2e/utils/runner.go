@@ -5,6 +5,7 @@ package utils
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	ccfg "github.com/containerd/containerd/v2/cmd/containerd/server/config"
 	"github.com/containerd/containerd/v2/plugins/snapshots/devmapper/dmsetup"
@@ -21,6 +23,8 @@ import (
 	"github.com/onsi/gomega/gexec"
 	"github.com/pelletier/go-toml"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/connectivity"
+	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	execv1 "github.com/liquidmetal-dev/flintlock/api/services/microvmexec/v1alpha1"
@@ -76,7 +80,7 @@ func NewRunner(params *Params, flintlockdFlags ...string) Runner {
 // Setup is a helper for the e2e tests which:
 // - checks that the VMMs of the providers are on the PATH
 // - checks that the containerd on the PATH is a supported version
-// - sets up up devicemapper thinpools
+// - sets up devicemapper thinpools
 // - writes containerd config
 // - compiles flintlockd
 // - starts containerd
@@ -383,8 +387,21 @@ func (r *Runner) startFlintlockd() {
 func (r *Runner) dialGRPCServer() {
 	log.Printf("TEST INFO: connecting to flintlockd at %s", grpcDialTarget)
 
-	conn, err := grpc.Dial(grpcDialTarget, grpc.WithInsecure(), grpc.WithBlock())
+	conn, err := grpc.NewClient(grpcDialTarget, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	gm.Expect(err).NotTo(gm.HaveOccurred())
+
+	// NewClient does not connect, so wait for the connection to be ready
+	// before returning, as the blocking dial did.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	conn.Connect()
+
+	for state := conn.GetState(); state != connectivity.Ready; state = conn.GetState() {
+		if !conn.WaitForStateChange(ctx, state) {
+			gm.Expect(ctx.Err()).NotTo(gm.HaveOccurred(), "timed out connecting to flintlockd")
+		}
+	}
 
 	log.Printf("TEST INFO: connected to flintlockd at %s", grpcDialTarget)
 
