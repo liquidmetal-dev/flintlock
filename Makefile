@@ -118,6 +118,7 @@ generate-di:
 .PHONY: lint
 lint:  ## Lint code
 	golangci-lint run -v --fast=false $(GOLANGCI_LINT_EXTRA_ARGS)
+	golangci-lint run -v --fast=false --build-tags e2e --tests=true ./test/e2e/... $(GOLANGCI_LINT_EXTRA_ARGS)
 
 .PHONY: lint-fix
 lint-fix: ## Lint the codebase and run auto-fixers if supported by the linter

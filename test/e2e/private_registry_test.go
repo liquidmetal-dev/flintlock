@@ -270,8 +270,8 @@ func TestE2EPrivateRegistryNoCredentials(t *testing.T) {
 		// the provider of the microvm was, the test would not see a VMM which
 		// was started by another provider.
 		if pidFiles := u.VMMPidFiles(microVMPath); len(pidFiles) > 0 {
-			return StopTrying(fmt.Sprintf("a VMM was started, without the credentials there must be no pid file: %s",
-				strings.Join(pidFiles, ", ")))
+			return StopTrying("a VMM was started, without the credentials there must be no pid file: " +
+				strings.Join(pidFiles, ", "))
 		}
 
 		g.Expect(res.Microvm.Status.Retry).To(BeNumerically(">=", minRetries))

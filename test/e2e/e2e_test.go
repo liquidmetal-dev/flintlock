@@ -11,11 +11,12 @@ import (
 	"strings"
 	"testing"
 
+	. "github.com/onsi/gomega"
+
 	"github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	"github.com/liquidmetal-dev/flintlock/api/types"
 	"github.com/liquidmetal-dev/flintlock/pkg/ptr"
 	u "github.com/liquidmetal-dev/flintlock/test/e2e/utils"
-	. "github.com/onsi/gomega"
 )
 
 var (
@@ -122,6 +123,7 @@ func runLifecycle(t *testing.T, flintlockClient v1alpha1.MicroVMClient, provider
 		g.Expect(res.Microvm.Spec.Id).To(Equal(mvmID))
 		g.Expect(res.Microvm.Status.State).To(Equal(types.MicroVMStatus_CREATED))
 		expectVMMRunningWithoutGuestAgent(g, res.Microvm.Status)
+
 		return nil
 	}, "120s").Should(Succeed())
 
@@ -219,6 +221,7 @@ func runLifecycle(t *testing.T, flintlockClient v1alpha1.MicroVMClient, provider
 
 	if params.SkipDelete {
 		log.Println("TEST STEP: skipping delete")
+
 		return
 	}
 
@@ -243,9 +246,10 @@ func runLifecycle(t *testing.T, flintlockClient v1alpha1.MicroVMClient, provider
 
 		// verify that the mVMs are no longer with us
 		res := u.ListMVMs(flintlockClient, mvmNS, nil)
-		g.Expect(res.Microvm).To(HaveLen(0))
+		g.Expect(res.Microvm).To(BeEmpty())
 		res = u.ListMVMs(flintlockClient, longMvmNS, nil)
-		g.Expect(res.Microvm).To(HaveLen(0))
+		g.Expect(res.Microvm).To(BeEmpty())
+
 		return nil
 	}, "120s").Should(Succeed())
 }
