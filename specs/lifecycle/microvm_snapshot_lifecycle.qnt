@@ -334,8 +334,8 @@ module microvm_snapshot_lifecycle {
     }
   }
 
-  // DeleteMicroVM: target protocol serializes under vmLocks so ReconcileVM
-  // cannot overwrite DeletedAt with a stale spec.
+  // DeleteMicroVM holds vmLocks while it marks the VM deleted, so a
+  // ReconcileVM cannot overwrite DeletedAt with a stale spec.
   action deleteVM(vm: VMId): bool = {
     val rec = vms.get(vm)
     all {
