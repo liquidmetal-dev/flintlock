@@ -94,6 +94,10 @@ Arguments after `--` in `fl microvm ssh` are passed to `ssh`.
 
 For the most bare-bones experience, use [grpcurl][grpcurl] and the [`./hack/scripts/send.sh`][payload-example-send] script.
 
+grpcurl reads the API from gRPC server reflection, so `flintlockd` must run with
+`--enable-grpc-reflection`. It is on by default now, and will be off by default
+in a future release.
+
 ### Example
 
 To create a MicroVM:

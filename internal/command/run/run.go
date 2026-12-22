@@ -21,7 +21,6 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/reflection"
 
 	mvmv1 "github.com/liquidmetal-dev/flintlock/api/services/microvm/v1alpha1"
 	mvmexecv1 "github.com/liquidmetal-dev/flintlock/api/services/microvmexec/v1alpha1"
@@ -55,6 +54,11 @@ func NewCommand(cfg *config.Config) (*cobra.Command, error) {
 				version.BuildDate,
 				version.CommitHash,
 			)
+
+			if ReflectionOnByDefault(c.Flags(), cfg) {
+				logger.Warnf("gRPC server reflection is on by default. %s "+
+					"Set enable-grpc-reflection to keep it on, or to turn it off now.", cmdflags.ReflectionDefaultChangeNotice)
+			}
 
 			if cfg.ParentIface == "" && cfg.BridgeName == "" {
 				return errors.New("you must supply at least one of parent interface, bridge name")
@@ -250,7 +254,7 @@ func serveAPI(ctx context.Context, cfg *config.Config, shared *SharedApp, startT
 		logger.Infof("microvm ssh proxy api listening on %s", listener.Addr().String())
 	}
 
-	reflection.Register(grpcServer)
+	RegisterReflection(grpcServer, cfg)
 
 	if err := grpcServer.Serve(listener); err != nil {
 		return fmt.Errorf("failed to start grpc server: %w", err)
