@@ -57,7 +57,7 @@ _Avoid_: guest ready, booted, usable
 ## Concurrency
 
 **MicroVM lock**:
-The exclusive claim that one piece of work (a reconcile, a delete, a restore or
-a snapshot capture) holds on a microVM, so that no other work changes the
-microVM at the same time.
+The exclusive claim that one piece of work (a reconcile, a delete, a restore, a
+pause, a resume or a snapshot capture) holds on a microVM, so that no other work
+changes the microVM at the same time.
 _Avoid_: vmLock, mutex
