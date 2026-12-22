@@ -107,6 +107,7 @@ func runLifecycle(t *testing.T, flintlockClient v1alpha1.MicroVMClient, provider
 	defer cleanupOnFailure(t, flintlockClient, provider, firstMicroVMPath, mvmNS, *created.Microvm.Spec.Uid)
 
 	Expect(created.Microvm.Spec.Id).To(Equal(mvmID))
+	Expect(created.Microvm.Spec.Provider).To(HaveValue(Equal(provider.Name)))
 
 	log.Println("TEST STEP: getting (and verifying) existing MicroVM")
 	Eventually(func(g Gomega) error {
@@ -120,6 +121,7 @@ func runLifecycle(t *testing.T, flintlockClient v1alpha1.MicroVMClient, provider
 		// get the mVM and check the status
 		res := u.GetMVM(flintlockClient, *created.Microvm.Spec.Uid)
 		g.Expect(res.Microvm.Spec.Id).To(Equal(mvmID))
+		g.Expect(res.Microvm.Spec.Provider).To(HaveValue(Equal(provider.Name)))
 		g.Expect(res.Microvm.Status.State).To(Equal(types.MicroVMStatus_CREATED))
 		expectVMMRunningWithoutGuestAgent(g, res.Microvm.Status)
 		return nil
@@ -156,14 +158,17 @@ func runLifecycle(t *testing.T, flintlockClient v1alpha1.MicroVMClient, provider
 		res := u.ListMVMs(flintlockClient, mvmNS, nil)
 		g.Expect(res.Microvm).To(HaveLen(2))
 		g.Expect(res.Microvm[0].Spec.Id).To(Equal(mvmID))
+		g.Expect(res.Microvm[0].Spec.Provider).To(HaveValue(Equal(provider.Name)))
 		g.Expect(res.Microvm[0].Status.State).To(Equal(types.MicroVMStatus_CREATED))
 		g.Expect(res.Microvm[1].Spec.Id).To(Equal(secondMvmID))
+		g.Expect(res.Microvm[1].Spec.Provider).To(HaveValue(Equal(provider.Name)))
 		g.Expect(res.Microvm[1].Status.State).To(Equal(types.MicroVMStatus_CREATED))
 
 		// get only the second mVM by name and check the statuses
 		res = u.ListMVMs(flintlockClient, mvmNS, ptr.String(secondMvmID))
 		g.Expect(res.Microvm).To(HaveLen(1))
 		g.Expect(res.Microvm[0].Spec.Id).To(Equal(secondMvmID))
+		g.Expect(res.Microvm[0].Spec.Provider).To(HaveValue(Equal(provider.Name)))
 		g.Expect(res.Microvm[0].Status.State).To(Equal(types.MicroVMStatus_CREATED))
 		expectVMMRunningWithoutGuestAgent(g, res.Microvm[0].Status)
 
