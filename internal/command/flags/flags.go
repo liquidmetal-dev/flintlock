@@ -48,6 +48,9 @@ const (
 	firecrackerMetadataKernelIPFlag = "firecracker-metadata-kernel-ip"
 )
 
+// ReflectionDefaultChangeNotice tells operators about the planned change of the reflection default.
+const ReflectionDefaultChangeNotice = "The default will change to false in a future release (see #1483)."
+
 // AddGRPCServerFlagsToCommand will add gRPC server flags to the supplied command.
 func AddGRPCServerFlagsToCommand(cmd *cobra.Command, cfg *config.Config) {
 	cmd.Flags().StringVar(&cfg.GRPCAPIEndpoint,
@@ -68,8 +71,7 @@ func AddGRPCServerFlagsToCommand(cmd *cobra.Command, cfg *config.Config) {
 	cmd.Flags().BoolVar(&cfg.EnableGRPCReflection,
 		EnableGRPCReflectionFlag,
 		true,
-		"Should the gRPC server reflection service be exposed. "+
-			"The default will change to false in a future release (see #1483).")
+		"Should the gRPC server reflection service be exposed. "+ReflectionDefaultChangeNotice)
 
 	cmd.Flags().DurationVar(&cfg.ResyncPeriod,
 		"resync-period",
