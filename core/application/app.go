@@ -38,6 +38,10 @@ type app struct {
 	// so two requests for the same microvm cannot both pass the check. A pause and a
 	// resume hold it too, so that they do not change a microvm while a snapshot of it
 	// is requested, and two of them do not interleave.
+	//
+	// Take the lock of a microvm in vmLocks before snapshotMu, and never take one while
+	// you hold snapshotMu: a capture holds the microvm lock for its whole run, and a
+	// wait for it must not block snapshot requests for other microvms.
 	snapshotMu sync.Mutex
 
 	// vmLocks keeps a snapshot capture and other work on the same microvm apart.
