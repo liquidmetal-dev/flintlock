@@ -169,6 +169,18 @@ func newDeleteTestApp(t *testing.T, cfg *Config) (*app, *mock.MockMicroVMReposit
 	return a, repo, eventSvc, mem
 }
 
+func lockUsers(l *VMLocks, uid string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	lock, ok := l.locks[uid]
+	if !ok {
+		return 0
+	}
+
+	return lock.users
+}
+
 func expectDeleteEvent(eventSvc *mock.MockEventService) *gomock.Call {
 	return eventSvc.EXPECT().Publish(gomock.Any(), defaults.TopicMicroVMEvents, &events.MicroVMSpecUpdated{
 		ID: "vm1", Namespace: "ns1", UID: lockTestUID,
@@ -209,7 +221,8 @@ func TestDeleteMicroVM_WaitsForAReconcileThatHoldsTheLock(t *testing.T) {
 	deleteErr := make(chan error, 1)
 	go func() { deleteErr <- a.DeleteMicroVM(context.Background(), lockTestUID) }()
 
-	g.Consistently(deleteRead, 100*time.Millisecond).ShouldNot(g.BeClosed(), "the delete waits for the lock")
+	g.Eventually(func() int { return lockUsers(a.vmLocks, lockTestUID) }).Should(g.Equal(2), "the delete waits for the lock")
+	g.Expect(deleteRead).NotTo(g.BeClosed(), "the delete did not read the spec while the reconcile held the lock")
 
 	close(release)
 
