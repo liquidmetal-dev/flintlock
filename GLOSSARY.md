@@ -6,6 +6,15 @@ its cloud-init data.
 
 ## Language
 
+**Provider**:
+The named VMM integration (`firecracker` or `cloudhypervisor`) that runs a
+microVM. A microVM has one provider for all of its life.
+_Avoid_: hypervisor, driver, backend
+
+**Default provider**:
+The provider that flintlock uses for a microVM whose spec names no provider.
+_Avoid_: fallback provider
+
 **Spec metadata**:
 The key-value map in a microVM spec that holds the cloud-init data of the
 guest, with each value base64-encoded.
