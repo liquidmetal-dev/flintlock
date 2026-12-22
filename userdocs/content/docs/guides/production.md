@@ -114,6 +114,19 @@ These are off by default. Only turn them on when you need them.
 | `--enable-http` | Serves the HTTP gateway on `--http-endpoint` (default `localhost:8090`). The gateway connects to the gRPC endpoint without TLS, so it doesn't work when TLS is enabled. |
 | `--debug-endpoint` | Serves Go `pprof` data. If you turn it on, bind it to `localhost`. |
 
+gRPC server reflection lets any client that can connect list every service
+and method of the API. It is on by default (`--enable-grpc-reflection`), so
+that tools such as grpcurl work without proto files. Turn it off in
+production:
+
+```yaml
+enable-grpc-reflection: false
+```
+
+The default will change to `false` in a future release ([#1483][reflection-default]).
+While reflection is on only because of the default, `flintlockd` logs a
+warning at startup.
+
 ## Run as a systemd service
 
 `flintlock-provision` installs [`flintlockd.service`][service], which restarts
@@ -162,3 +175,4 @@ microVM metrics from the host.
 [releases]: https://github.com/liquidmetal-dev/flintlock/releases/latest
 [gen-certs]: https://github.com/liquidmetal-dev/flintlock/blob/main/hack/scripts/gen_local_certs.sh
 [service]: https://github.com/liquidmetal-dev/flintlock/blob/main/flintlockd.service
+[reflection-default]: https://github.com/liquidmetal-dev/flintlock/issues/1483

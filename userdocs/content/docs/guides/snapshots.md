@@ -39,7 +39,9 @@ that its `--restore` command line does not accept.
 
 The examples use [grpcurl](https://github.com/fullstorydev/grpcurl) against
 the gRPC API on `localhost:9090`. `flintlockd` serves gRPC reflection, so
-grpcurl needs no proto files.
+grpcurl needs no proto files. Reflection is controlled by
+`--enable-grpc-reflection`. It is on by default now, and will be off by
+default in a future release.
 
 ```bash
 grpcurl -plaintext -d '{"source_uid": "<microvm-uid>", "name": "web-base"}' \

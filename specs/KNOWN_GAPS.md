@@ -8,20 +8,6 @@ Each entry should be addressed in a dedicated, focused PR and removed from this 
 
 ## Tier 1 — MicroVM, Snapshot, Power & Recovery Lifecycle
 
-### 1. Unshared `app` instances between gRPC API and Controllers
-- **Issue:** #1459
-- **Target invariant(s):** `invNoDeletedVMResurrection`, `invSourceNotLeftPaused`, `invCaptureLockConsistency`
-- **Code:** `internal/command/run/run.go` (`serveAPI` lines 231–237 vs. `runControllers` lines 296–304)
-- **Gap:** `serveAPI` and `runControllers` each call `inject.InitializePorts` and `inject.InitializeApp`, creating two separate `app` instances with independent `vmLocks`, `snapshotMu`, and `snapshotLocks` maps. As a result, gRPC command handlers (`PauseMicroVM`, `ResumeMicroVM`, `DeleteMicroVM`, `CreateSnapshot`, `RestoreMicroVM`) do not synchronize via in-memory locks with controller reconciliation (`ReconcileMicroVM`, `ReconcileSnapshot`, `CaptureSnapshot`, `RecoverSnapshots`).
-- **Direction:** Wire a single shared `app` instance (or shared lock coordinator / ports) across `serveAPI` and `runControllers`.
-
-### 2. `DeleteMicroVM` lost-update resurrection against `ReconcileMicroVM`
-- **Issue:** #1460
-- **Target invariant(s):** `invNoDeletedVMResurrection`
-- **Code:** `core/application/commands.go` (`DeleteMicroVM`, lines 254–294) vs. `core/application/reconcile.go` (`reconcile` / `saveState`, lines 124–204)
-- **Gap:** `DeleteMicroVM` reads the spec, sets `DeletedAt` and `DeletingState`, and calls `Repo.Save` without holding `vmLocks` and without optimistic concurrency control (compare-and-swap on `Version`). A concurrent `ReconcileMicroVM` finishing a create/update plan can call `saveState` with its pre-delete snapshot (`DeletedAt == 0`, `State = CreatedState`), overwriting the deletion marker and resurrecting the VM.
-- **Direction:** Serialize `DeleteMicroVM` via `vmLocks` (on a shared `app`) and/or enforce optimistic version checks in `Repo.Save` so a stale save cannot clear `DeletedAt`.
-
 ### 3. `PauseMicroVM` / `ResumeMicroVM` race with `ReconcileMicroVM`
 - **Issue:** #1461
 - **Target invariant(s):** `invSourceNotLeftPaused`, `invNoDeletedVMResurrection`
