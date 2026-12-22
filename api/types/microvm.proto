@@ -66,8 +66,9 @@ message MicroVMSpec {
   // UID is a globally unique identifier of the microvm.
   optional string uid = 15;
 
-  // Provider allows you to specify the name of the microvm provider to use. If this isn't supplied
-  // then the default provider will be used.
+  // Provider is the name of the microvm provider. In a request, it is the provider to use; if it
+  // is not supplied then the default provider is used. In a response, it is the provider that runs
+  // the microvm.
   optional string provider = 16;
 
   // AllowGuestAgent, when true, attaches a vsock device to the microvm so the in-guest

@@ -7,6 +7,7 @@ import (
 
 	"github.com/liquidmetal-dev/flintlock/api/types"
 	"github.com/liquidmetal-dev/flintlock/core/models"
+	"github.com/liquidmetal-dev/flintlock/pkg/ptr"
 )
 
 func TestConvert_AllowGuestAgentRoundTrip(t *testing.T) {
@@ -92,6 +93,33 @@ func TestConvert_BalloonNil(t *testing.T) {
 
 	back := convertModelToMicroVMSpec(model)
 	g.Expect(back.Balloon).To(g.BeNil())
+}
+
+func TestConvert_ProviderRoundTrip(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	spec := &types.MicroVMSpec{Id: "test", Namespace: "ns", Provider: ptr.String("cloudhypervisor")}
+
+	model, err := convertMicroVMToModel(spec)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(model.Spec.Provider).To(g.Equal("cloudhypervisor"))
+
+	back := convertModelToMicroVMSpec(model)
+	g.Expect(back.Provider).NotTo(g.BeNil())
+	g.Expect(*back.Provider).To(g.Equal("cloudhypervisor"))
+}
+
+func TestConvert_ProviderEmptyInModel(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	spec := &types.MicroVMSpec{Id: "test", Namespace: "ns"}
+
+	model, err := convertMicroVMToModel(spec)
+	g.Expect(err).NotTo(g.HaveOccurred())
+	g.Expect(model.Spec.Provider).To(g.BeEmpty())
+
+	back := convertModelToMicroVMSpec(model)
+	g.Expect(back.Provider).To(g.BeNil())
 }
 
 func TestConvert_StatusVsockPath(t *testing.T) {
