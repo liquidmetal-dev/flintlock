@@ -61,3 +61,25 @@ func newIncomingContext(token string) context.Context {
 	}
 	return metadata.NewIncomingContext(parent, md)
 }
+
+func TestBasicAuth_RejectsNearMissTokens(t *testing.T) {
+	validToken := "validTokenUnencoded"
+	encoded := base64.StdEncoding.EncodeToString([]byte(validToken))
+
+	for _, tc := range []struct {
+		name     string
+		supplied string
+	}{
+		{name: "prefix of encoded token", supplied: encoded[:len(encoded)-2]},
+		{name: "encoded token plus suffix", supplied: encoded + "AA"},
+		{name: "raw unencoded token", supplied: validToken},
+		{name: "not base64", supplied: "!!!not-base64!!!"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			_, err := auth.BasicAuthFunc(validToken)(newIncomingContext(tc.supplied))
+			g.Expect(err).To(MatchError(ContainSubstring("invalid auth token")))
+		})
+	}
+}
