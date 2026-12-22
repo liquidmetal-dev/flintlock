@@ -37,6 +37,7 @@ const (
 	enableExecAPIFlag         = "enable-exec-api"
 	enableSSHProxyAPIFlag     = "enable-ssh-proxy-api"
 	socketDirFlag             = "socket-dir"
+	EnableGRPCReflectionFlag  = "enable-grpc-reflection"
 	mkfsErofsPathFlag         = "mkfs-erofs-path"
 	overlayRWSizeMBFlag       = "overlay-rw-size-mb"
 	overlayBaseRetentionFlag  = "overlay-base-retention"
@@ -63,6 +64,12 @@ func AddGRPCServerFlagsToCommand(cmd *cobra.Command, cfg *config.Config) {
 		socketDirFlag,
 		defaults.SocketRootDir,
 		"The directory to use as the root for per-microvm unix sockets.")
+
+	cmd.Flags().BoolVar(&cfg.EnableGRPCReflection,
+		EnableGRPCReflectionFlag,
+		true,
+		"Should the gRPC server reflection service be exposed. "+
+			"The default will change to false in a future release (see #1483).")
 
 	cmd.Flags().DurationVar(&cfg.ResyncPeriod,
 		"resync-period",

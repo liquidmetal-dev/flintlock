@@ -61,3 +61,36 @@ func TestSnapshotFlags(t *testing.T) {
 		})
 	}
 }
+
+func TestEnableGRPCReflectionFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{name: "flag not set is on", args: []string{}, want: true},
+		{name: "flag set to false is off", args: []string{"--enable-grpc-reflection=false"}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g.RegisterTestingT(t)
+
+			cfg := &config.Config{}
+			cmd := &cobra.Command{}
+			flags.AddGRPCServerFlagsToCommand(cmd, cfg)
+
+			g.Expect(cmd.ParseFlags(tc.args)).To(g.Succeed())
+			g.Expect(cfg.EnableGRPCReflection).To(g.Equal(tc.want))
+		})
+	}
+}
+
+func TestEnableGRPCReflectionFlag_UsageAnnouncesDefaultChange(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	cmd := &cobra.Command{}
+	flags.AddGRPCServerFlagsToCommand(cmd, &config.Config{})
+
+	flag := cmd.Flags().Lookup(flags.EnableGRPCReflectionFlag)
+	g.Expect(flag).NotTo(g.BeNil())
+	g.Expect(flag.Usage).To(g.ContainSubstring("default will change to false"))
+}
