@@ -56,8 +56,8 @@ func NewCommand(cfg *config.Config) (*cobra.Command, error) {
 			)
 
 			if ReflectionOnByDefault(c.Flags(), cfg) {
-				logger.Warnf("gRPC server reflection is on by default. The default will change to false " +
-					"in a future release (see #1483). Set enable-grpc-reflection to keep it on, or to turn it off now.")
+				logger.Warnf("gRPC server reflection is on by default. %s "+
+					"Set enable-grpc-reflection to keep it on, or to turn it off now.", cmdflags.ReflectionDefaultChangeNotice)
 			}
 
 			if cfg.ParentIface == "" && cfg.BridgeName == "" {

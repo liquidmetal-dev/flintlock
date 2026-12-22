@@ -15,14 +15,22 @@ import (
 const reflectionService = "grpc.reflection.v1.ServerReflection"
 
 func TestRegisterReflection(t *testing.T) {
-	for _, enabled := range []bool{true, false} {
-		g := NewWithT(t)
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+	}{
+		{name: "enabled registers the service", enabled: true},
+		{name: "disabled does not register the service", enabled: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
 
-		server := grpc.NewServer()
-		run.RegisterReflection(server, &config.Config{EnableGRPCReflection: enabled})
+			server := grpc.NewServer()
+			run.RegisterReflection(server, &config.Config{EnableGRPCReflection: tc.enabled})
 
-		_, registered := server.GetServiceInfo()[reflectionService]
-		g.Expect(registered).To(Equal(enabled))
+			_, registered := server.GetServiceInfo()[reflectionService]
+			g.Expect(registered).To(Equal(tc.enabled))
+		})
 	}
 }
 
