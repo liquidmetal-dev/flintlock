@@ -259,27 +259,9 @@ func (a *app) DeleteMicroVM(ctx context.Context, uid string) error {
 		return errUIDRequired
 	}
 
-	foundMvm, err := a.ports.Repo.Get(ctx, ports.RepositoryGetOptions{
-		UID: uid,
-	})
+	foundMvm, err := a.markForDeletion(ctx, uid)
 	if err != nil {
-		return fmt.Errorf("checking to see if spec exists: %w", err)
-	}
-
-	if foundMvm == nil {
-		return specNotFoundError{
-			uid: uid,
-		}
-	}
-
-	// Set the timestamp when the VMspec was deleted.
-	foundMvm.Spec.DeletedAt = a.ports.Clock().Unix()
-	foundMvm.Status.Retry = 0
-	foundMvm.Status.State = models.DeletingState
-
-	_, err = a.ports.Repo.Save(ctx, foundMvm)
-	if err != nil {
-		return fmt.Errorf("marking microvm spec for deletion: %w", err)
+		return err
 	}
 
 	if err := a.ports.EventService.Publish(ctx, defaults.TopicMicroVMEvents, &events.MicroVMSpecUpdated{
@@ -291,6 +273,36 @@ func (a *app) DeleteMicroVM(ctx context.Context, uid string) error {
 	}
 
 	return nil
+}
+
+// markForDeletion holds the lock of the microvm while it saves the mark, so a
+// reconcile cannot save its older copy of the spec over the mark.
+func (a *app) markForDeletion(ctx context.Context, uid string) (*models.MicroVM, error) {
+	a.vmLocks.Lock(uid)
+	defer a.vmLocks.Unlock(uid)
+
+	foundMvm, err := a.ports.Repo.Get(ctx, ports.RepositoryGetOptions{
+		UID: uid,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("checking to see if spec exists: %w", err)
+	}
+
+	if foundMvm == nil {
+		return nil, specNotFoundError{
+			uid: uid,
+		}
+	}
+
+	foundMvm.Spec.DeletedAt = a.ports.Clock().Unix()
+	foundMvm.Status.Retry = 0
+	foundMvm.Status.State = models.DeletingState
+
+	if _, err := a.ports.Repo.Save(ctx, foundMvm); err != nil {
+		return nil, fmt.Errorf("marking microvm spec for deletion: %w", err)
+	}
+
+	return foundMvm, nil
 }
 
 func (a *app) addInstanceData(vm *models.MicroVM, logger *logrus.Entry) error {
