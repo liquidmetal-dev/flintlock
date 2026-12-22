@@ -62,12 +62,16 @@ func assertLocksFree(a *app) {
 
 type powerLockCall func(a *app, ctx context.Context, uid string) error
 
+func pauseLockCall(a *app, ctx context.Context, uid string) error { return a.PauseMicroVM(ctx, uid) }
+
+func resumeLockCall(a *app, ctx context.Context, uid string) error { return a.ResumeMicroVM(ctx, uid) }
+
 var powerLockCalls = []struct {
 	name string
 	call powerLockCall
 }{
-	{name: "pause", call: func(a *app, ctx context.Context, uid string) error { return a.PauseMicroVM(ctx, uid) }},
-	{name: "resume", call: func(a *app, ctx context.Context, uid string) error { return a.ResumeMicroVM(ctx, uid) }},
+	{name: "pause", call: pauseLockCall},
+	{name: "resume", call: resumeLockCall},
 }
 
 func TestChangePowerState_HoldsTheLocksThroughTheChange(t *testing.T) {
@@ -80,7 +84,7 @@ func TestChangePowerState_HoldsTheLocksThroughTheChange(t *testing.T) {
 	}{
 		{
 			name:     "pause",
-			call:     powerLockCalls[0].call,
+			call:     pauseLockCall,
 			state:    models.CreatedState,
 			vmmState: ports.MicroVMStateRunning,
 			expect: func(mocks powerLockMocks) *gomock.Call {
@@ -89,7 +93,7 @@ func TestChangePowerState_HoldsTheLocksThroughTheChange(t *testing.T) {
 		},
 		{
 			name:     "resume",
-			call:     powerLockCalls[1].call,
+			call:     resumeLockCall,
 			state:    models.PausedState,
 			vmmState: ports.MicroVMStatePaused,
 			expect: func(mocks powerLockMocks) *gomock.Call {
