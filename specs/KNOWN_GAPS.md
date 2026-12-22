@@ -8,13 +8,6 @@ Each entry should be addressed in a dedicated, focused PR and removed from this 
 
 ## Tier 1 — MicroVM, Snapshot, Power & Recovery Lifecycle
 
-### 2. `DeleteMicroVM` lost-update resurrection against `ReconcileMicroVM`
-- **Issue:** #1460
-- **Target invariant(s):** `invNoDeletedVMResurrection`
-- **Code:** `core/application/commands.go` (`DeleteMicroVM`, lines 254–294) vs. `core/application/reconcile.go` (`reconcile` / `saveState`, lines 124–204)
-- **Gap:** `DeleteMicroVM` reads the spec, sets `DeletedAt` and `DeletingState`, and calls `Repo.Save` without holding `vmLocks` and without optimistic concurrency control (compare-and-swap on `Version`). A concurrent `ReconcileMicroVM` finishing a create/update plan can call `saveState` with its pre-delete snapshot (`DeletedAt == 0`, `State = CreatedState`), overwriting the deletion marker and resurrecting the VM.
-- **Direction:** Serialize `DeleteMicroVM` via `vmLocks` (on a shared `app`) and/or enforce optimistic version checks in `Repo.Save` so a stale save cannot clear `DeletedAt`.
-
 ### 3. `PauseMicroVM` / `ResumeMicroVM` race with `ReconcileMicroVM`
 - **Issue:** #1461
 - **Target invariant(s):** `invSourceNotLeftPaused`, `invNoDeletedVMResurrection`
