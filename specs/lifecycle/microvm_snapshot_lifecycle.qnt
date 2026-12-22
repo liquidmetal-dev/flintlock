@@ -286,7 +286,7 @@ module microvm_snapshot_lifecycle {
     }
   }
 
-  // PauseMicroVM: serialized against capture & reconcile (target guard: vmLocks Free).
+  // PauseMicroVM: serialized against capture & reconcile; changePowerState holds vmLocks[vm].
   action pauseVM(vm: VMId): bool = {
     val rec = vms.get(vm)
     all {
@@ -310,7 +310,7 @@ module microvm_snapshot_lifecycle {
     }
   }
 
-  // ResumeMicroVM: serialized against capture & reconcile (target guard: vmLocks Free).
+  // ResumeMicroVM: serialized against capture & reconcile; changePowerState holds vmLocks[vm].
   action resumeVM(vm: VMId): bool = {
     val rec = vms.get(vm)
     all {

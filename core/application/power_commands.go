@@ -76,6 +76,9 @@ func (a *app) changePowerState(ctx context.Context, uid string, pc powerChange) 
 		return errUIDRequired
 	}
 
+	a.vmLocks.Lock(uid)
+	defer a.vmLocks.Unlock(uid)
+
 	a.snapshotMu.Lock()
 	defer a.snapshotMu.Unlock()
 
