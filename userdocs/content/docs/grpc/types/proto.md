@@ -218,7 +218,7 @@ MicroVMSpec represents the specification for a microvm.
 | updated_at | [google.protobuf.Timestamp](#google-protobuf-Timestamp) |  | UpdatedAt indicates the time the microvm was last updated. |
 | deleted_at | [google.protobuf.Timestamp](#google-protobuf-Timestamp) |  | DeletedAt indicates the time the microvm was marked as deleted. |
 | uid | [string](#string) | optional | UID is a globally unique identifier of the microvm. |
-| provider | [string](#string) | optional | Provider allows you to specify the name of the microvm provider to use. If this isn't supplied then the default provider will be used. |
+| provider | [string](#string) | optional | Provider is the name of the microvm provider. In a request, it is the provider to use; if it is not supplied then the default provider is used. In a response, it is the provider that runs the microvm. |
 | allow_guest_agent | [bool](#bool) |  | AllowGuestAgent, when true, attaches a vsock device to the microvm so the in-guest guest-agent (https://github.com/liquidmetal-dev/guest-agent) can communicate with the host. |
 | cpu_config | [CPUConfig](#flintlock-types-CPUConfig) | optional | CPUConfig allows you to customise the CPU features presented to the guest. Support and semantics vary by provider. |
 | balloon | [Balloon](#flintlock-types-Balloon) | optional | Balloon, when set, attaches a memory balloon device to the microvm. The balloon starts empty and deflates when the guest runs out of memory. |
