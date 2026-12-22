@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -115,5 +116,154 @@ func TestRecoverSnapshots_ReadsTheSourceUnderTheLock(t *testing.T) {
 	g.Expect(a.RecoverSnapshots(context.Background())).To(g.Succeed())
 
 	g.Expect(a.vmLocks.TryLock(lockTestUID)).To(g.BeTrue(), "recovery released the lock")
+	a.vmLocks.Unlock(lockTestUID)
+}
+
+type memRepo struct {
+	mu     sync.Mutex
+	stored models.MicroVM
+}
+
+func (r *memRepo) get() *models.MicroVM {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	mvm := r.stored
+
+	return &mvm
+}
+
+func (r *memRepo) save(_ context.Context, mvm *models.MicroVM) (*models.MicroVM, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.stored = *mvm
+
+	saved := *mvm
+
+	return &saved, nil
+}
+
+func newDeleteTestApp(t *testing.T, cfg *Config) (*app, *mock.MockMicroVMRepository, *mock.MockEventService, *memRepo) {
+	t.Helper()
+
+	ctrl := gomock.NewController(t)
+	repo := mock.NewMockMicroVMRepository(ctrl)
+	eventSvc := mock.NewMockEventService(ctrl)
+	now := time.Now()
+
+	a, _ := New(cfg, &ports.Collection{
+		Repo:         repo,
+		EventService: eventSvc,
+		Clock:        func() time.Time { return now },
+	}).(*app)
+
+	vmid, _ := models.NewVMID("vm1", "ns1", lockTestUID)
+	mem := &memRepo{stored: models.MicroVM{
+		ID:     *vmid,
+		Status: models.MicroVMStatus{State: models.CreatedState, Retry: 1},
+	}}
+
+	repo.EXPECT().Save(gomock.Any(), gomock.Any()).DoAndReturn(mem.save).AnyTimes()
+
+	return a, repo, eventSvc, mem
+}
+
+func expectDeleteEvent(eventSvc *mock.MockEventService) *gomock.Call {
+	return eventSvc.EXPECT().Publish(gomock.Any(), defaults.TopicMicroVMEvents, &events.MicroVMSpecUpdated{
+		ID: "vm1", Namespace: "ns1", UID: lockTestUID,
+	})
+}
+
+func TestDeleteMicroVM_WaitsForAReconcileThatHoldsTheLock(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	a, repo, eventSvc, mem := newDeleteTestApp(t, &Config{MaximumRetry: 0})
+	vmid, _ := models.NewVMID("vm1", "ns1", lockTestUID)
+
+	reconcileHasSpec := make(chan struct{})
+	release := make(chan struct{})
+	deleteRead := make(chan struct{})
+
+	repo.EXPECT().Get(gomock.Any(), ports.RepositoryGetOptions{Name: "vm1", Namespace: "ns1", UID: lockTestUID}).
+		DoAndReturn(func(context.Context, ports.RepositoryGetOptions) (*models.MicroVM, error) {
+			mvm := mem.get()
+			close(reconcileHasSpec)
+			<-release
+
+			return mvm, nil
+		})
+	repo.EXPECT().Get(gomock.Any(), ports.RepositoryGetOptions{UID: lockTestUID}).
+		DoAndReturn(func(context.Context, ports.RepositoryGetOptions) (*models.MicroVM, error) {
+			close(deleteRead)
+
+			return mem.get(), nil
+		})
+	expectDeleteEvent(eventSvc).Return(nil)
+
+	reconcileErr := make(chan error, 1)
+	go func() { reconcileErr <- a.ReconcileMicroVM(context.Background(), *vmid) }()
+
+	g.Eventually(reconcileHasSpec).Should(g.BeClosed())
+
+	deleteErr := make(chan error, 1)
+	go func() { deleteErr <- a.DeleteMicroVM(context.Background(), lockTestUID) }()
+
+	g.Consistently(deleteRead, 100*time.Millisecond).ShouldNot(g.BeClosed(), "the delete waits for the lock")
+
+	close(release)
+
+	g.Eventually(reconcileErr).Should(g.Receive(g.BeNil()))
+	g.Eventually(deleteErr).Should(g.Receive(g.BeNil()))
+
+	stored := mem.get()
+	g.Expect(stored.Spec.DeletedAt).NotTo(g.BeZero())
+	g.Expect(stored.Status.State).To(g.BeEquivalentTo(models.DeletingState))
+}
+
+func TestDeleteMicroVM_PublishesAfterUnlock(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	a, repo, eventSvc, mem := newDeleteTestApp(t, &Config{})
+
+	repo.EXPECT().Get(gomock.Any(), ports.RepositoryGetOptions{UID: lockTestUID}).Return(mem.get(), nil)
+	expectDeleteEvent(eventSvc).DoAndReturn(func(context.Context, string, interface{}) error {
+		g.Expect(a.vmLocks.TryLock(lockTestUID)).To(g.BeTrue(), "the delete released the lock")
+		a.vmLocks.Unlock(lockTestUID)
+
+		return nil
+	})
+
+	g.Expect(a.DeleteMicroVM(context.Background(), lockTestUID)).To(g.Succeed())
+}
+
+func TestDeleteMicroVM_ReleasesTheLockWhenNotFound(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	a, repo, _, _ := newDeleteTestApp(t, &Config{})
+
+	repo.EXPECT().Get(gomock.Any(), ports.RepositoryGetOptions{UID: lockTestUID}).Return(nil, nil)
+
+	g.Expect(a.DeleteMicroVM(context.Background(), lockTestUID)).NotTo(g.Succeed())
+
+	g.Expect(a.vmLocks.TryLock(lockTestUID)).To(g.BeTrue(), "the delete released the lock")
+	a.vmLocks.Unlock(lockTestUID)
+}
+
+func TestDeleteMicroVM_KeepsTheMarkWhenPublishFails(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	a, repo, eventSvc, mem := newDeleteTestApp(t, &Config{})
+
+	repo.EXPECT().Get(gomock.Any(), ports.RepositoryGetOptions{UID: lockTestUID}).Return(mem.get(), nil)
+	expectDeleteEvent(eventSvc).Return(errLockTest)
+
+	g.Expect(a.DeleteMicroVM(context.Background(), lockTestUID)).To(g.MatchError(errLockTest))
+
+	stored := mem.get()
+	g.Expect(stored.Spec.DeletedAt).NotTo(g.BeZero())
+	g.Expect(stored.Status.State).To(g.BeEquivalentTo(models.DeletingState))
+
+	g.Expect(a.vmLocks.TryLock(lockTestUID)).To(g.BeTrue(), "the delete released the lock")
 	a.vmLocks.Unlock(lockTestUID)
 }
