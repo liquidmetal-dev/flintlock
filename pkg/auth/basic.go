@@ -2,9 +2,10 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
-	"strings"
 
 	grpc_auth "github.com/grpc-ecosystem/go-grpc-middleware/auth"
 	"google.golang.org/grpc/codes"
@@ -50,9 +51,11 @@ func validateBasicAuthToken(suppliedToken string, expectedToken string) error {
 		return errEmptyAuthToken
 	}
 
-	data := base64.StdEncoding.EncodeToString([]byte(expectedToken))
+	expected := sha256.Sum256([]byte(base64.StdEncoding.EncodeToString([]byte(expectedToken))))
+	supplied := sha256.Sum256([]byte(suppliedToken))
 
-	if strings.Compare(suppliedToken, data) != 0 {
+	// Hashing first makes both inputs the same length, so the compare does not leak the token length.
+	if subtle.ConstantTimeCompare(supplied[:], expected[:]) != 1 {
 		return errFailedBasicAuth
 	}
 
