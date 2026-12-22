@@ -339,7 +339,7 @@
           },
           {
             "name": "microvm.provider",
-            "description": "Provider allows you to specify the name of the microvm provider to use. If this isn't supplied\nthen the default provider will be used.",
+            "description": "Provider is the name of the microvm provider. In a request, it is the provider to use; if it\nis not supplied then the default provider is used. In a response, it is the provider that runs\nthe microvm.",
             "in": "query",
             "required": false,
             "type": "string"
@@ -866,7 +866,7 @@
         },
         "provider": {
           "type": "string",
-          "description": "Provider allows you to specify the name of the microvm provider to use. If this isn't supplied\nthen the default provider will be used."
+          "description": "Provider is the name of the microvm provider. In a request, it is the provider to use; if it\nis not supplied then the default provider is used. In a response, it is the provider that runs\nthe microvm."
         },
         "allowGuestAgent": {
           "type": "boolean",
