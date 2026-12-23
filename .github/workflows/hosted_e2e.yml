@@ -23,6 +23,11 @@ on:
         description: "zot release tag to install"
         required: false
         default: "v2.1.21"
+      cache_save:
+        description: "Save the mise tools and the mkfs.erofs build in the actions cache"
+        required: false
+        type: boolean
+        default: true
   workflow_call:
     inputs:
       ref:
@@ -50,6 +55,11 @@ on:
         required: false
         type: string
         default: "v2.1.21"
+      cache_save:
+        description: "Save the mise tools and the mkfs.erofs build in the actions cache"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -72,6 +82,8 @@ jobs:
           persist-credentials: false
 
       - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+        with:
+          cache_save: ${{ inputs.cache_save }}
 
       - name: Install host dependencies
         run: |
@@ -181,6 +193,10 @@ jobs:
       # yet, so the action builds it or restores it from the cache.
       - name: Install the pinned mkfs.erofs
         uses: ./.github/actions/erofs-utils # zizmor: ignore[self-repository] actionlint does not accept $/ yet
+        with:
+          # The action has no input which only stops the save, so without
+          # cache_save it builds the binary from source.
+          cache: ${{ inputs.cache_save }}
 
       - name: Build flintlock-provision and the overlay initrd
         run: |
