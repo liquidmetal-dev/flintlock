@@ -2,14 +2,19 @@ package containerd_test
 
 import (
 	"context"
+	"io"
 	"testing"
 
 	ctr "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/containerd/v2/core/leases"
+	"github.com/golang/mock/gomock"
 	. "github.com/onsi/gomega"
 
 	"github.com/liquidmetal-dev/flintlock/core/models"
 	"github.com/liquidmetal-dev/flintlock/core/ports"
 	"github.com/liquidmetal-dev/flintlock/infrastructure/containerd"
+	"github.com/liquidmetal-dev/flintlock/infrastructure/mock"
 )
 
 const ctrdRepoNS = "flintlock_test_ctr_repo"
@@ -140,6 +145,85 @@ func TestMicroVMRepo_Integration_MultipleSave(t *testing.T) {
 
 	err = repo.Delete(ctx, testVm)
 	Expect(err).NotTo(HaveOccurred())
+}
+
+// TestMicroVMRepo_LocksByUID holds a save in the content store and makes a second
+// call, which must wait only when it is for the same microvm.
+func TestMicroVMRepo_LocksByUID(t *testing.T) {
+	ctx := context.Background()
+	vm := makeSpec("vm", "ns", "uid")
+
+	tt := []struct {
+		name  string
+		call  func(repo ports.MicroVMRepository)
+		waits bool
+	}{
+		{"get by uid", func(repo ports.MicroVMRepository) {
+			_, _ = repo.Get(ctx, ports.RepositoryGetOptions{UID: "uid"})
+		}, true},
+		{"get by name, namespace and uid", func(repo ports.MicroVMRepository) {
+			_, _ = repo.Get(ctx, ports.RepositoryGetOptions{Name: "vm", Namespace: "ns", UID: "uid"})
+		}, true},
+		{"exists", func(repo ports.MicroVMRepository) { _, _ = repo.Exists(ctx, vm.ID) }, true},
+		{"release lease", func(repo ports.MicroVMRepository) { _ = repo.ReleaseLease(ctx, vm) }, true},
+		{"delete", func(repo ports.MicroVMRepository) { _ = repo.Delete(ctx, vm) }, true},
+		{"get of another uid", func(repo ports.MicroVMRepository) {
+			_, _ = repo.Get(ctx, ports.RepositoryGetOptions{Name: "vm", Namespace: "ns", UID: "uid2"})
+		}, false},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctrl := gomock.NewController(t)
+
+			saving, release := make(chan struct{}), make(chan struct{})
+
+			store := mock.NewMockStore(ctrl)
+			store.EXPECT().Walk(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			store.EXPECT().Writer(gomock.Any(), gomock.Any()).
+				DoAndReturn(func(context.Context, ...content.WriterOpt) (content.Writer, error) {
+					close(saving)
+					<-release
+
+					return nil, io.ErrClosedPipe
+				})
+
+			leaseManager := mock.NewMockManager(ctrl)
+			leaseManager.EXPECT().List(gomock.Any(), gomock.Any()).Return(nil, nil)
+			leaseManager.EXPECT().Create(gomock.Any(), gomock.Any()).Return(leases.Lease{}, nil)
+			leaseManager.EXPECT().Delete(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+
+			client := mock.NewMockClient(ctrl)
+			client.EXPECT().ContentStore().Return(store).AnyTimes()
+			client.EXPECT().LeasesService().Return(leaseManager).AnyTimes()
+
+			repo := containerd.NewMicroVMRepoWithClient(&containerd.Config{Namespace: ctrdRepoNS}, client)
+
+			saved, called := make(chan struct{}), make(chan struct{})
+
+			go func() {
+				defer close(saved)
+				_, _ = repo.Save(ctx, makeSpec("vm", "ns", "uid"))
+			}()
+			g.Eventually(saving, "5s").Should(BeClosed())
+
+			go func() {
+				defer close(called)
+				tc.call(repo)
+			}()
+
+			if tc.waits {
+				g.Consistently(called, "100ms").ShouldNot(BeClosed())
+			} else {
+				g.Eventually(called, "5s").Should(BeClosed())
+			}
+
+			close(release)
+			g.Eventually(saved, "5s").Should(BeClosed())
+			g.Eventually(called, "5s").Should(BeClosed())
+		})
+	}
 }
 
 func makeSpec(name, ns, uid string) *models.MicroVM {

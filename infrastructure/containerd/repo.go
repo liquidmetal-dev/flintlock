@@ -37,7 +37,7 @@ func NewMicroVMRepoWithClient(cfg *Config, client Client) ports.MicroVMRepositor
 	return &containerdRepo{
 		client: client,
 		config: cfg,
-		locks:  map[string]*sync.RWMutex{},
+		locks:  map[string]*microvmLock{},
 	}
 }
 
@@ -45,8 +45,16 @@ type containerdRepo struct {
 	client Client
 	config *Config
 
-	locks   map[string]*sync.RWMutex
+	// locks holds a lock for each microvm, by its UID.
+	locks   map[string]*microvmLock
 	locksMu sync.Mutex
+}
+
+type microvmLock struct {
+	sync.RWMutex
+	// users counts the holders and the waiters, so the entry is removed only
+	// when no one needs it.
+	users int
 }
 
 // Save will save the supplied microvm spec to the containred content store.
@@ -54,7 +62,9 @@ func (r *containerdRepo) Save(ctx context.Context, microvm *models.MicroVM) (*mo
 	logger := log.GetLogger(ctx).WithField("repo", "containerd_microvm")
 	logger.Debugf("saving microvm spec %s", microvm.ID)
 
-	mu := r.getMutex(microvm.ID.String())
+	mu := r.getMutex(microvm.ID.UID())
+	defer r.releaseMutex(microvm.ID.UID())
+
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -119,7 +129,9 @@ func (r *containerdRepo) Save(ctx context.Context, microvm *models.MicroVM) (*mo
 // Get will get the microvm spec with the given name/namespace from the containerd content store.
 // If version is not empty, returns with the specified version of the spec.
 func (r *containerdRepo) Get(ctx context.Context, options ports.RepositoryGetOptions) (*models.MicroVM, error) {
-	mu := r.getMutex(options.Name)
+	mu := r.getMutex(options.UID)
+	defer r.releaseMutex(options.UID)
+
 	mu.RLock()
 	defer mu.RUnlock()
 
@@ -196,7 +208,8 @@ func (r *containerdRepo) GetAll(ctx context.Context, query models.ListMicroVMQue
 
 // ReleaseLease will release the supplied lease.
 func (r *containerdRepo) ReleaseLease(ctx context.Context, microvm *models.MicroVM) error {
-	mu := r.getMutex(microvm.ID.String())
+	mu := r.getMutex(microvm.ID.UID())
+	defer r.releaseMutex(microvm.ID.UID())
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -208,7 +221,9 @@ func (r *containerdRepo) ReleaseLease(ctx context.Context, microvm *models.Micro
 
 // Delete will delete the supplied microvm details from the containerd content store.
 func (r *containerdRepo) Delete(ctx context.Context, microvm *models.MicroVM) error {
-	mu := r.getMutex(microvm.ID.String())
+	mu := r.getMutex(microvm.ID.UID())
+	defer r.releaseMutex(microvm.ID.UID())
+
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -236,7 +251,9 @@ func (r *containerdRepo) Delete(ctx context.Context, microvm *models.MicroVM) er
 
 // Exists checks to see if the microvm spec exists in the containerd content store.
 func (r *containerdRepo) Exists(ctx context.Context, vmid models.VMID) (bool, error) {
-	mu := r.getMutex(vmid.Name())
+	mu := r.getMutex(vmid.UID())
+	defer r.releaseMutex(vmid.UID())
+
 	mu.RLock()
 	defer mu.RUnlock()
 
@@ -377,19 +394,33 @@ func (r *containerdRepo) findAllDigestForSpec(ctx context.Context, name, namespa
 	return digests, nil
 }
 
-func (r *containerdRepo) getMutex(name string) *sync.RWMutex {
+// getMutex returns the lock of the microvm with the uid. The caller calls
+// releaseMutex when it is done with the lock.
+func (r *containerdRepo) getMutex(uid string) *microvmLock {
 	r.locksMu.Lock()
 	defer r.locksMu.Unlock()
 
-	namedMu, ok := r.locks[name]
-	if ok {
-		return namedMu
+	mu, ok := r.locks[uid]
+	if !ok {
+		mu = &microvmLock{}
+		r.locks[uid] = mu
 	}
 
-	mu := &sync.RWMutex{}
-	r.locks[name] = mu
+	mu.users++
 
 	return mu
+}
+
+func (r *containerdRepo) releaseMutex(uid string) {
+	r.locksMu.Lock()
+	defer r.locksMu.Unlock()
+
+	mu := r.locks[uid]
+
+	mu.users--
+	if mu.users == 0 {
+		delete(r.locks, uid)
+	}
 }
 
 func getVMLabels(microvm *models.MicroVM) map[string]string {
