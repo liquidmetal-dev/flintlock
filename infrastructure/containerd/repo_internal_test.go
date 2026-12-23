@@ -45,9 +45,9 @@ func TestMicroVMRepo_KeepsALockInUse(t *testing.T) {
 	g := NewWithT(t)
 	repo := &containerdRepo{locks: map[string]*microvmLock{}}
 
-	repo.getMutex("uid")
-	waiter := repo.getMutex("uid")
-	repo.releaseMutex("uid")
+	repo.acquire("uid")
+	waiter := repo.acquire("uid")
+	repo.release("uid")
 
 	g.Expect(repo.locks).To(HaveKeyWithValue("uid", BeIdenticalTo(waiter)))
 }
