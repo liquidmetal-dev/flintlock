@@ -2,13 +2,16 @@ package runtime_test
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"sync"
 	"testing"
 
 	g "github.com/onsi/gomega"
 	"github.com/spf13/afero"
 
 	"github.com/liquidmetal-dev/flintlock/core/steps/runtime"
+	"github.com/liquidmetal-dev/flintlock/pkg/dirlock"
 )
 
 func TestDeleteDirectory_NotExists(t *testing.T) {
@@ -210,6 +213,52 @@ func TestDeleteDirectoryAndEmptyParents_TrailingSlashDir(t *testing.T) {
 	exists, err = afero.DirExists(fs, root)
 	g.Expect(err).To(g.BeNil())
 	g.Expect(exists).To(g.BeTrue())
+}
+
+// A create under a namespace races the prune of that namespace after a sibling
+// microvm is deleted. The create must never lose its parent mid-MkdirAll.
+func TestDeleteDirectoryAndEmptyParents_ConcurrentCreate(t *testing.T) {
+	g.RegisterTestingT(t)
+
+	vmRoot := t.TempDir() + "/vm"
+
+	fs := afero.NewOsFs()
+	ctx := context.Background()
+
+	for round := 0; round < 300; round++ {
+		ns := fmt.Sprintf("%s/ns%d", vmRoot, round)
+		gone := ns + "/gone/uid"
+		created := ns + "/name/uid"
+
+		g.Expect(fs.MkdirAll(gone, os.ModeDir|0o755)).To(g.Succeed())
+
+		var wg sync.WaitGroup
+
+		var createErr, doErr error
+
+		wg.Add(2)
+
+		go func() {
+			defer wg.Done()
+
+			createErr = dirlock.MkdirAll(fs, created, 0o755)
+		}()
+
+		go func() {
+			defer wg.Done()
+
+			_, doErr = runtime.NewDeleteDirectoryAndEmptyParents(gone, vmRoot, fs).Do(ctx)
+		}()
+
+		wg.Wait()
+
+		g.Expect(createErr).To(g.BeNil(), "create failed in round %d", round)
+		g.Expect(doErr).To(g.BeNil(), "delete failed in round %d", round)
+
+		exists, err := afero.DirExists(fs, created)
+		g.Expect(err).To(g.BeNil())
+		g.Expect(exists).To(g.BeTrue(), "created dir missing in round %d", round)
+	}
 }
 
 func TestDeleteDirectoryAndEmptyParents_DirAbsentStillSkipsNothing(t *testing.T) {
