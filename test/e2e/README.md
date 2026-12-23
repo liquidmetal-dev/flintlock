@@ -362,6 +362,14 @@ workflow on `main`:
 gh workflow run hosted_e2e.yml --ref main -f ref=<branch>
 ```
 
+A user with write access to the repository can also run the workflow on a pull
+request by commenting `/test-e2e` on it. The `pr e2e command` workflow tests
+the head commit of the pull request at the time of the comment, and reports
+the result as a `hosted e2e` commit status and as a comment. A new `/test-e2e`
+cancels the run before it. The code of the pull request runs with `sudo` on the
+runner, so read the pull request before commenting. Runs started this way do
+not save the mise tools or the `mkfs.erofs` build in the actions cache.
+
 The tests are run with `sudo` because they create loop devices, devicemapper
 thinpools and a `fl-e2e-br0` bridge for the microVM TAP interfaces, write
 containerd configuration under `/etc`, and manage runtime state under `/run`
