@@ -8,7 +8,7 @@
   [overlay boot design](0204-overlay-boot-design.md),
   [decision record](0204-root-volume-decision.md),
   [Option C](0204-option-c-ro-base-rw-disk.md),
-  [ADR 0205, isolation profile](../../adr/0205-isolation-profile.md)
+  [ADR 0011, isolation profile](../../adr/0011-isolation-profile.md)
 
 ## 1. Summary
 
@@ -390,7 +390,7 @@ The reasons:
 * A microVM has the same identity: a uid, and a name in a namespace. Clients
   already work with that shape.
 * A name gives a client a stable handle, for example the snapshot a battery
-  pool refills from (ADR 1325).
+  pool refills from (ADR 0010).
 * The namespace of the source keeps a snapshot with the tenant it came from.
 
 `SnapshotService` in `snapshot.services.api.v1alpha1` has `CreateSnapshot`,
@@ -449,9 +449,9 @@ The reasons:
   microVM or the jailer, are larger changes.
 
 The jailer chroot of
-[ADR 0205](../../adr/0205-isolation-profile.md) is the same mechanism later.
+[ADR 0011](../../adr/0011-isolation-profile.md) is the same mechanism later.
 Under the `jailer` profile, the chroot of the microVM is its root, and the
-same relative strings resolve inside it. ADR 0205 names the chroot as the
+same relative strings resolve inside it. ADR 0011 names the chroot as the
 mechanism for SNAP-VOL-007. A move to it changes where the paths resolve,
 not what the snapshot stores.
 

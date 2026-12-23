@@ -1,4 +1,4 @@
-# 1325. Sandbox orchestration lives above flintlock
+# 10. Sandbox orchestration lives above flintlock
 
 - Status: accepted
 - Date: 2026-10-14

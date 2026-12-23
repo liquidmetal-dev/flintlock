@@ -1,4 +1,4 @@
-# 1396. The guest kernel configures the metadata interface
+# 13. The guest kernel configures the metadata interface
 
 - Status: accepted
 - Date: 2026-11-16
@@ -8,7 +8,7 @@
 
 ## Context
 
-flintlock gives the metadata interface of a Firecracker microVM the address `169.254.0.1/16` (ADR 0241), and writes it into the netplan network-config. For an IPv4 link-local address, systemd-networkd does address conflict detection (ACD) before it uses the address. In the guest, ACD occurs two times in each boot and takes about 6 s each time. `network-online.target` and cloud-init wait for it. No other host is on this link, so the check gives no value.
+flintlock gives the metadata interface of a Firecracker microVM the address `169.254.0.1/16` ([ADR 0007](0007-opinionated-api-changes.md)), and writes it into the netplan network-config. For an IPv4 link-local address, systemd-networkd does address conflict detection (ACD) before it uses the address. In the guest, ACD occurs two times in each boot and takes about 6 s each time. `network-online.target` and cloud-init wait for it. No other host is on this link, so the check gives no value.
 
 Firecracker MMDS accepts only a link-local address. netplan has no setting to disable ACD and no way to mark an interface unmanaged. systemd 255 cannot read networkd configuration from credentials. Address autodetection in the guest, for example Calico `first-found`, skips 169.254.0.0/16 addresses, so the address must stay link-local.
 

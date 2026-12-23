@@ -15,7 +15,7 @@ ip=169.254.0.1:::255.255.0.0:localhost:eth0:off
 The metadata interface is then not in the `network-config`, so
 systemd-networkd does not manage it and does not run IPv4 address
 conflict detection on it. That check makes each boot wait about 6 s, two
-times. See [ADR 1396][adr] for the reasons.
+times. See [ADR 0013][adr] for the reasons.
 
 The flag is `false` by default, so the metadata interface is in the
 `network-config` unless you turn it on. A future release will change the
@@ -55,5 +55,5 @@ If the MicroVM spec sets `ip` in `kernel.cmdline`, flintlock keeps your
 value and writes the metadata interface into the `network-config` as
 before.
 
-[adr]: https://github.com/liquidmetal-dev/flintlock/blob/main/docs/adr/1396-metadata-interface-kernel-ip.md
+[adr]: https://github.com/liquidmetal-dev/flintlock/blob/main/docs/adr/0013-metadata-interface-kernel-ip.md
 [default-issue]: https://github.com/liquidmetal-dev/flintlock/issues/1411
