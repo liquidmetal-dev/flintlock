@@ -363,6 +363,9 @@ make lint-new
 
 See the dedicated docs for the end to end tests [here](test/e2e/README.md).
 
+PR CI does not run the e2e tests. A maintainer can run them on a PR by
+commenting `/test-e2e` on it.
+
 ### Writing your solution
 
 Once you have your environment set up and have completed a clean run of **both** the unit
