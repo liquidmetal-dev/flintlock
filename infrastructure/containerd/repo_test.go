@@ -3,6 +3,7 @@ package containerd_test
 import (
 	"context"
 	"io"
+	"sync"
 	"testing"
 
 	ctr "github.com/containerd/containerd/v2/client"
@@ -178,6 +179,8 @@ func TestMicroVMRepo_LocksByUID(t *testing.T) {
 			ctrl := gomock.NewController(t)
 
 			saving, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(unblock)
 
 			store := mock.NewMockStore(ctrl)
 			store.EXPECT().Walk(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
@@ -219,7 +222,7 @@ func TestMicroVMRepo_LocksByUID(t *testing.T) {
 				g.Eventually(called, "5s").Should(BeClosed())
 			}
 
-			close(release)
+			unblock()
 			g.Eventually(saved, "5s").Should(BeClosed())
 			g.Eventually(called, "5s").Should(BeClosed())
 		})
