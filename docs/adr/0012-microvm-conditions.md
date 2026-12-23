@@ -1,4 +1,4 @@
-# 1326. MicroVM readiness is a list of conditions, not a new state value
+# 12. MicroVM readiness is a list of conditions, not a new state value
 
 - Status: accepted
 - Date: 2026-10-14

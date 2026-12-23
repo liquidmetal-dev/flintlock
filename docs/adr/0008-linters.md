@@ -1,4 +1,4 @@
-# 246. Linters
+# 8. Linters
 
 Status: accepted
 Date: 2021-11-10
