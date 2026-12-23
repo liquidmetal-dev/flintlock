@@ -1,4 +1,4 @@
-# 205. Isolation profile for untrusted guests
+# 11. Isolation profile for untrusted guests
 
 - Status: accepted
 - Date: 2026-10-14
