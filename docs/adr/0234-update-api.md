@@ -1,6 +1,6 @@
 # Firecracker Patch Limitations & The Flintlock Update API
 
-- Status: accepted
+- Status: superseded by [ADR-1493](1493-targeted-runtime-actions.md)
 - Date: 2021-11-08
 - Authors: @jmickey
 - Deciders: @jmickey @richardcase @Callisto13 @yitsushi
