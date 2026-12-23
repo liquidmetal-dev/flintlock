@@ -163,7 +163,8 @@ func runOverlayBoot(t *testing.T, flintlockClient v1alpha1.MicroVMClient, kernel
 
 	sameBase, err := u.SameInode(firstVolumes.BaseLink, secondVolumes.BaseLink)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(sameBase).To(BeTrue(), "%s and %s do not resolve to the same inode", firstVolumes.BaseLink, secondVolumes.BaseLink)
+	Expect(sameBase).To(BeTrue(),
+		"%s and %s do not resolve to the same inode", firstVolumes.BaseLink, secondVolumes.BaseLink)
 
 	sameDisk, err := u.SameInode(firstVolumes.RWDisk, secondVolumes.RWDisk)
 	Expect(err).NotTo(HaveOccurred())

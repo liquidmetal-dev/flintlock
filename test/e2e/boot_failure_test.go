@@ -336,7 +336,9 @@ const (
 // expectWaitForBootToFail checks that waitForBoot, which the tests of a guest
 // that boots rely on, fails for this guest, and fails for the reason given.
 // Without this, a waitForBoot which passes for every guest would fail no test.
-func expectWaitForBootToFail(provider u.Provider, stateDir, name, namespace string, vmmPid int, timeout, reason string) {
+func expectWaitForBootToFail(
+	provider u.Provider, stateDir, name, namespace string, vmmPid int, timeout, reason string,
+) {
 	log.Printf("TEST STEP: verifying that waitForBoot does not pass within %s", timeout)
 
 	// InterceptGomegaFailure stops waitForBoot at its first failed assertion
