@@ -161,6 +161,7 @@ func overlayKernel(t *testing.T, name string) u.OverlayKernel {
 // The test needs what the overlay boot test needs, and is skipped without
 // the initrd image of -overlay.initrd.image.
 func testSnapshotRestore(t *testing.T, tc snapshotRestoreCase) {
+	t.Helper()
 	RegisterTestingT(t)
 
 	provider := tc.kernel.Provider

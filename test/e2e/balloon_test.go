@@ -134,6 +134,7 @@ func runBalloon(t *testing.T, flintlockClient v1alpha1.MicroVMClient, provider u
 
 	if params.SkipDelete {
 		log.Println("TEST STEP: skipping delete")
+
 		return
 	}
 
