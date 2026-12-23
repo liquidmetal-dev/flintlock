@@ -2,10 +2,10 @@
 <!-- A short and clear title which is prefixed with the ADR number -->
 
 * Status: [proposed | rejected | accepted | deprecated | … | superseded by [ADR-0005](0005-example.md)] <!-- mandatory -->
-* Date: 2020-10-29 [YYY-MM-DD - date of the decision] <!-- mandatory -->
+* Date: 2020-10-29 [YYYY-MM-DD - date of the decision] <!-- mandatory -->
 * Authors: [list of GitHub handles for the authors]
 * Deciders: [list of GitHub handles for those that made the decision]  <!-- mandatory -->
-* ADR Discussion: [link to the GitHub Discussion where the decision was made]
+* ADR Discussion: [link to the GitHub Discussion or Issue where the decision was made]
 
 ## Context
 <!-- What is the context of the decision and whats the motivation -->

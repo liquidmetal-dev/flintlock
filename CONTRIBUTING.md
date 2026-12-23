@@ -387,7 +387,7 @@ and the E2E tests you can get to work :tada: .
 
 1.  Make sure your commits are [signed](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits).
 
-1.  **All code contributions must be submitted with unit tests**. Read [this ADR](https://github.com/liquidmetal-dev/flintlock/discussions/284)
+1.  **All code contributions must be submitted with unit tests**. Read [ADR 0009](./docs/adr/0009-testing-standards.md)
     for our guide on what counts as appropriate testing.
     See [this package](https://github.com/liquidmetal-dev/flintlock/tree/main/core/steps/microvm) package for a good example of tests.
 
@@ -635,16 +635,17 @@ Contributors are also welcome to backfill ADRs if they are found to be missing.
 
 1. Once a decision has been made, open a PR adding a new ADR to the [directory](docs/adr).
    Copy and complete the [template][adr-template];
-   - Prefix the file name with the four-digit number of the ADR discussion
-     (for example, discussion #234 becomes `0234-update-api.md`)
+   - Prefix the file name with the next sequential four-digit ADR number,
+     zero-padded (for example, `0001-use-adrs-for-decisions.md`, `0002-use-go.md`, `0015-short-title.md`)
+   - Prefix the document heading with the ADR number (for example, `# 15. Short title`)
    - Set the status as "Accepted"
    - Set the deciders as those who approved the discussion outcome
    - Summarise the decision and consequences from the discussion thread
-   - Link back to the discussion from the ADR doc
+   - Link back to the GitHub Discussion or Issue from the ADR doc
 
 # :rocket: :tada: Thanks for reading! :tada: :rocket:
 
-[user-docs]: https://www.liquidmetal.dev/flintlock/
+[user-docs]: https://flintlock.liquidmetal.dev/
 [slack-channel]: https://cloud-native.slack.com/archives/C07B5R5BLBZ
 [quick-start]: ./docs/quick-start.md
 [discussions]: https://github.com/liquidmetal-dev/flintlock/discussions

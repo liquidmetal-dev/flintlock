@@ -6,6 +6,15 @@ its cloud-init data.
 
 ## Language
 
+**Provider**:
+The named VMM integration (`firecracker` or `cloudhypervisor`) that runs a
+microVM. A microVM has one provider for all of its life.
+_Avoid_: hypervisor, driver, backend
+
+**Default provider**:
+The provider that flintlock uses for a microVM whose spec names no provider.
+_Avoid_: fallback provider
+
 **Spec metadata**:
 The key-value map in a microVM spec that holds the cloud-init data of the
 guest, with each value base64-encoded.
@@ -57,7 +66,7 @@ _Avoid_: guest ready, booted, usable
 ## Concurrency
 
 **MicroVM lock**:
-The exclusive claim that one piece of work (a reconcile, a delete, a restore or
-a snapshot capture) holds on a microVM, so that no other work changes the
-microVM at the same time.
+The exclusive claim that one piece of work (a reconcile, a delete, a restore, a
+pause, a resume or a snapshot capture) holds on a microVM, so that no other work
+changes the microVM at the same time.
 _Avoid_: vmLock, mutex

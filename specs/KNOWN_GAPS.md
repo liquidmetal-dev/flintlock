@@ -8,13 +8,6 @@ Each entry should be addressed in a dedicated, focused PR and removed from this 
 
 ## Tier 1 — MicroVM, Snapshot, Power & Recovery Lifecycle
 
-### 3. `PauseMicroVM` / `ResumeMicroVM` race with `ReconcileMicroVM`
-- **Issue:** #1461
-- **Target invariant(s):** `invSourceNotLeftPaused`, `invNoDeletedVMResurrection`
-- **Code:** `core/application/power_commands.go` (`changePowerState`, lines 71–129)
-- **Gap:** `changePowerState` holds `snapshotMu` but does not acquire `vmLocks[uid]`. It can therefore interleave with `ReconcileMicroVM` (racing on VMM `Pause`/`Resume` calls and `Repo.Save`).
-- **Direction:** Acquire `vmLocks[uid]` (respecting a consistent lock order with `snapshotMu` on a shared `app`) around power-state mutations.
-
 ### 4. Deferred `inFlight` capture goroutine outliving `vmLocks` unlock and `Failed` transition
 - **Issue:** #1462
 - **Target invariant(s):** `invCaptureLockConsistency`, `invSingleInProgressSnapshotPerVM`

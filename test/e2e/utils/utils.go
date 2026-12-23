@@ -340,8 +340,8 @@ func NewMicroVMSpec(provider Provider, name, namespace string, extraCommands ...
 		Id:         name,
 		Namespace:  namespace,
 		Provider:   pointyString(provider.Name),
-		Vcpu:       2,    //nolint: gomnd
-		MemoryInMb: 2048, //nolint: gomnd
+		Vcpu:       2,
+		MemoryInMb: 2048,
 		Kernel: &types.Kernel{
 			Image:            provider.KernelImage,
 			Filename:         pointyString(provider.KernelFilename),

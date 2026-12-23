@@ -377,8 +377,9 @@ type MicroVMSpec struct {
 	DeletedAt *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=deleted_at,json=deletedAt,proto3" json:"deleted_at,omitempty"`
 	// UID is a globally unique identifier of the microvm.
 	Uid *string `protobuf:"bytes,15,opt,name=uid,proto3,oneof" json:"uid,omitempty"`
-	// Provider allows you to specify the name of the microvm provider to use. If this isn't supplied
-	// then the default provider will be used.
+	// Provider is the name of the microvm provider. In a request, it is the provider to use; if it
+	// is not supplied then the default provider is used. In a response, it is the provider that runs
+	// the microvm.
 	Provider *string `protobuf:"bytes,16,opt,name=provider,proto3,oneof" json:"provider,omitempty"`
 	// AllowGuestAgent, when true, attaches a vsock device to the microvm so the in-guest
 	// guest-agent (https://github.com/liquidmetal-dev/guest-agent) can communicate with the host.

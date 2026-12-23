@@ -95,6 +95,7 @@ func runMetadataKernelIP(t *testing.T, flintlockClient v1alpha1.MicroVMClient, p
 
 	if params.SkipDelete {
 		log.Println("TEST STEP: skipping delete")
+
 		return
 	}
 

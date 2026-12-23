@@ -210,6 +210,10 @@ func convertModelToMicroVMSpec(mvm *models.MicroVM) *types.MicroVMSpec {
 		},
 	}
 
+	if mvm.Spec.Provider != "" {
+		converted.Provider = ptr.String(mvm.Spec.Provider)
+	}
+
 	if mvm.Spec.Initrd != nil {
 		converted.Initrd = &types.Initrd{
 			Image:    (string)(mvm.Spec.Initrd.Image),
