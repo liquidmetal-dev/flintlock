@@ -1,0 +1,141 @@
+name: pr e2e command
+
+# A comment of /test-e2e on a pull request runs the hosted e2e tests on the
+# head commit of the pull request. Only users with write access to the
+# repository can start a run.
+#
+# The workflow runs in the context of the default branch, whatever the branch
+# of the pull request is, so the workflow file of main is the one which runs.
+# The code of the pull request runs with sudo on the runner, with a read-only
+# token and no secrets, and the jobs of it can write to the actions cache of
+# main. The commenter should read the pull request before starting a run.
+
+on:
+  issue_comment: # zizmor: ignore[dangerous-triggers] the authorize job checks the commenter has write access
+    types: [created]
+
+permissions: {}
+
+jobs:
+  authorize:
+    name: authorize
+    if: ${{ github.event.issue.pull_request && startsWith(github.event.comment.body, '/test-e2e') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+      statuses: write
+    outputs:
+      sha: ${{ steps.pr.outputs.sha }}
+    steps:
+      - name: Check the permission of the commenter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          COMMENTER: ${{ github.event.comment.user.login }}
+        run: |
+          permission="$(gh api "repos/${REPO}/collaborators/${COMMENTER}/permission" --jq .permission)"
+          echo "${COMMENTER} has the ${permission} permission."
+
+          case "${permission}" in
+            admin|maintain|write) ;;
+            *)
+              echo "Only users with write access can run the e2e tests." >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Get the head commit of the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.issue.number }}
+        run: |
+          # The commit is fixed now, so a push after the comment is not tested
+          # by this run.
+          sha="$(gh api "repos/${REPO}/pulls/${PR}" --jq .head.sha)"
+          echo "The head commit of #${PR} is ${sha}."
+          echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
+
+      - name: Acknowledge the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+        run: |
+          gh api --method POST "repos/${REPO}/issues/comments/${COMMENT_ID}/reactions" \
+            -f content=rocket > /dev/null
+
+      # A run started by a comment is not listed in the checks of the pull
+      # request, a commit status on the head commit is.
+      - name: Set a pending status on the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ steps.pr.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api --method POST "repos/${REPO}/statuses/${SHA}" \
+            -f state=pending \
+            -f context="hosted e2e" \
+            -f description="The e2e tests are running." \
+            -f target_url="${RUN_URL}" > /dev/null
+
+  e2e:
+    name: hosted e2e
+    needs: authorize
+    permissions:
+      contents: read
+    # The group is on the job, not on the workflow: every comment on the pull
+    # request starts this workflow, and only a new /test-e2e should cancel a run.
+    concurrency:
+      group: pr-e2e-${{ github.event.issue.number }}
+      cancel-in-progress: true
+    uses: ./.github/workflows/hosted_e2e.yml # zizmor: ignore[self-repository] actionlint does not accept $/ yet
+    with:
+      ref: ${{ needs.authorize.outputs.sha }}
+      cache_save: false
+
+  report:
+    name: report
+    needs: [authorize, e2e]
+    if: ${{ always() && needs.authorize.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+      statuses: write
+    steps:
+      - name: Report the result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.issue.number }}
+          SHA: ${{ needs.authorize.outputs.sha }}
+          RESULT: ${{ needs.e2e.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          case "${RESULT}" in
+            success)
+              state=success
+              description="The e2e tests passed."
+              ;;
+            cancelled)
+              state=error
+              description="The e2e run was cancelled."
+              ;;
+            *)
+              state=failure
+              description="The e2e tests failed."
+              ;;
+          esac
+
+          gh api --method POST "repos/${REPO}/statuses/${SHA}" \
+            -f state="${state}" \
+            -f context="hosted e2e" \
+            -f description="${description}" \
+            -f target_url="${RUN_URL}" > /dev/null
+
+          gh pr comment "${PR}" --repo "${REPO}" \
+            --body "${description} Commit: ${SHA}, run: ${RUN_URL}"
