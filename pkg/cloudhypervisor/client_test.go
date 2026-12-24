@@ -12,10 +12,10 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// TestRequestBodyIsConfig checks the path, HTTP method and request body of
+// TestClientRequests checks the path, HTTP method and request body of
 // every client method. Methods that take a config must send it as the JSON
 // body; methods without a config must send no body.
-func TestRequestBodyIsConfig(t *testing.T) {
+func TestClientRequests(t *testing.T) {
 	dest := "file:///tmp/snapshot"
 	src := "file:///tmp/snapshot"
 	fs := "fs0"
@@ -36,15 +36,15 @@ func TestRequestBodyIsConfig(t *testing.T) {
 		name   string
 		method string
 		path   string
-		call   func(c *client) (any, error)
-		// body is the config the call sends. A nil body means no body is sent.
+		call   func(c *client, body any) (any, error)
+		// nil means that no body is expected.
 		body any
 	}{
 		{
 			name:   "VmmPing",
 			method: http.MethodGet,
 			path:   PathVmmPing,
-			call: func(c *client) (any, error) {
+			call: func(c *client, _ any) (any, error) {
 				return c.VmmPing(context.Background())
 			},
 		},
@@ -52,7 +52,7 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "VmmShutdown",
 			method: http.MethodPut,
 			path:   PathVmmShutdown,
-			call: func(c *client) (any, error) {
+			call: func(c *client, _ any) (any, error) {
 				return nil, c.VmmShutdown(context.Background())
 			},
 		},
@@ -60,7 +60,7 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "Info",
 			method: http.MethodGet,
 			path:   PathVMInfo,
-			call: func(c *client) (any, error) {
+			call: func(c *client, _ any) (any, error) {
 				return c.Info(context.Background())
 			},
 		},
@@ -68,7 +68,7 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "Counters",
 			method: http.MethodGet,
 			path:   PathVMCounters,
-			call: func(c *client) (any, error) {
+			call: func(c *client, _ any) (any, error) {
 				return c.Counters(context.Background())
 			},
 		},
@@ -76,8 +76,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "Create",
 			method: http.MethodPut,
 			path:   PathVMCreate,
-			call: func(c *client) (any, error) {
-				return nil, c.Create(context.Background(), &VMConfig{Payload: PayloadConfig{Kernel: kernel}})
+			call: func(c *client, body any) (any, error) {
+				return nil, c.Create(context.Background(), body.(*VMConfig))
 			},
 			body: &VMConfig{Payload: PayloadConfig{Kernel: kernel}},
 		},
@@ -85,7 +85,7 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "Delete",
 			method: http.MethodPut,
 			path:   PathVMDelete,
-			call: func(c *client) (any, error) {
+			call: func(c *client, _ any) (any, error) {
 				return nil, c.Delete(context.Background())
 			},
 		},
@@ -93,7 +93,7 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "Boot",
 			method: http.MethodPut,
 			path:   PathVMBoot,
-			call: func(c *client) (any, error) {
+			call: func(c *client, _ any) (any, error) {
 				return nil, c.Boot(context.Background())
 			},
 		},
@@ -101,7 +101,7 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "Pause",
 			method: http.MethodPut,
 			path:   PathVMPause,
-			call: func(c *client) (any, error) {
+			call: func(c *client, _ any) (any, error) {
 				return nil, c.Pause(context.Background())
 			},
 		},
@@ -109,7 +109,7 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "Resume",
 			method: http.MethodPut,
 			path:   PathVMResume,
-			call: func(c *client) (any, error) {
+			call: func(c *client, _ any) (any, error) {
 				return nil, c.Resume(context.Background())
 			},
 		},
@@ -117,7 +117,7 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "Shutdown",
 			method: http.MethodPut,
 			path:   PathVMShutdown,
-			call: func(c *client) (any, error) {
+			call: func(c *client, _ any) (any, error) {
 				return nil, c.Shutdown(context.Background())
 			},
 		},
@@ -125,7 +125,7 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "Reboot",
 			method: http.MethodPut,
 			path:   PathVMReboot,
-			call: func(c *client) (any, error) {
+			call: func(c *client, _ any) (any, error) {
 				return nil, c.Reboot(context.Background())
 			},
 		},
@@ -133,7 +133,7 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "PowerButton",
 			method: http.MethodPut,
 			path:   PathVMPowerButton,
-			call: func(c *client) (any, error) {
+			call: func(c *client, _ any) (any, error) {
 				return nil, c.PowerButton(context.Background())
 			},
 		},
@@ -141,8 +141,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "Snapshot",
 			method: http.MethodPut,
 			path:   PathSnapshotCreate,
-			call: func(c *client) (any, error) {
-				return nil, c.Snapshot(context.Background(), &VMSnapshotConfig{DestinationURL: &dest})
+			call: func(c *client, body any) (any, error) {
+				return nil, c.Snapshot(context.Background(), body.(*VMSnapshotConfig))
 			},
 			body: &VMSnapshotConfig{DestinationURL: &dest},
 		},
@@ -150,8 +150,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "Restore",
 			method: http.MethodPut,
 			path:   PathSnapshotRestore,
-			call: func(c *client) (any, error) {
-				return nil, c.Restore(context.Background(), &RestoreConfig{SourceURL: src})
+			call: func(c *client, body any) (any, error) {
+				return nil, c.Restore(context.Background(), body.(*RestoreConfig))
 			},
 			body: &RestoreConfig{SourceURL: src},
 		},
@@ -159,8 +159,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "AddFs",
 			method: http.MethodPut,
 			path:   PathVMAddFs,
-			call: func(c *client) (any, error) {
-				return c.AddFs(context.Background(), &FsConfig{Tag: fs})
+			call: func(c *client, body any) (any, error) {
+				return c.AddFs(context.Background(), body.(*FsConfig))
 			},
 			body: &FsConfig{Tag: fs},
 		},
@@ -168,8 +168,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "Resize",
 			method: http.MethodPut,
 			path:   PathVMResize,
-			call: func(c *client) (any, error) {
-				return nil, c.Resize(context.Background(), &VMResize{DesiredVcpus: &vcpus})
+			call: func(c *client, body any) (any, error) {
+				return nil, c.Resize(context.Background(), body.(*VMResize))
 			},
 			body: &VMResize{DesiredVcpus: &vcpus},
 		},
@@ -177,8 +177,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "AddDisk",
 			method: http.MethodPut,
 			path:   PathVMAddDisk,
-			call: func(c *client) (any, error) {
-				return c.AddDisk(context.Background(), &DiskConfig{Path: disk})
+			call: func(c *client, body any) (any, error) {
+				return c.AddDisk(context.Background(), body.(*DiskConfig))
 			},
 			body: &DiskConfig{Path: disk},
 		},
@@ -186,8 +186,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "AddVsockDevice",
 			method: http.MethodPut,
 			path:   PathAddVsockDevice,
-			call: func(c *client) (any, error) {
-				return c.AddVsockDevice(context.Background(), &VsockConfig{Cid: 3, Socket: sock})
+			call: func(c *client, body any) (any, error) {
+				return c.AddVsockDevice(context.Background(), body.(*VsockConfig))
 			},
 			body: &VsockConfig{Cid: 3, Socket: sock},
 		},
@@ -195,8 +195,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "AddNetworkDevice",
 			method: http.MethodPut,
 			path:   PathAddNetworkDevice,
-			call: func(c *client) (any, error) {
-				return c.AddNetworkDevice(context.Background(), &NetConfig{Tap: &tap})
+			call: func(c *client, body any) (any, error) {
+				return c.AddNetworkDevice(context.Background(), body.(*NetConfig))
 			},
 			body: &NetConfig{Tap: &tap},
 		},
@@ -204,8 +204,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "AddVdpaDevice",
 			method: http.MethodPut,
 			path:   PathAddVdpaDevice,
-			call: func(c *client) (any, error) {
-				return c.AddVdpaDevice(context.Background(), &VdpaConfig{Path: vdpa, NumQueues: 2})
+			call: func(c *client, body any) (any, error) {
+				return c.AddVdpaDevice(context.Background(), body.(*VdpaConfig))
 			},
 			body: &VdpaConfig{Path: vdpa, NumQueues: 2},
 		},
@@ -213,8 +213,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "ResizeZone",
 			method: http.MethodPut,
 			path:   PathVMResizeZone,
-			call: func(c *client) (any, error) {
-				return nil, c.ResizeZone(context.Background(), &VMResizeZone{ID: &zone, DesiredRAM: &ram})
+			call: func(c *client, body any) (any, error) {
+				return nil, c.ResizeZone(context.Background(), body.(*VMResizeZone))
 			},
 			body: &VMResizeZone{ID: &zone, DesiredRAM: &ram},
 		},
@@ -222,8 +222,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "AddDevice",
 			method: http.MethodPut,
 			path:   PathVMAddDevice,
-			call: func(c *client) (any, error) {
-				return c.AddDevice(context.Background(), &VMAddDevice{Path: &devPath, ID: &devID})
+			call: func(c *client, body any) (any, error) {
+				return c.AddDevice(context.Background(), body.(*VMAddDevice))
 			},
 			body: &VMAddDevice{Path: &devPath, ID: &devID},
 		},
@@ -231,8 +231,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "RemoveDevice",
 			method: http.MethodPut,
 			path:   PathVMRemoveDevice,
-			call: func(c *client) (any, error) {
-				return nil, c.RemoveDevice(context.Background(), &VMRemoveDevice{ID: &devID})
+			call: func(c *client, body any) (any, error) {
+				return nil, c.RemoveDevice(context.Background(), body.(*VMRemoveDevice))
 			},
 			body: &VMRemoveDevice{ID: &devID},
 		},
@@ -240,8 +240,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "AddPmemDevice",
 			method: http.MethodPut,
 			path:   PathVMAddPmem,
-			call: func(c *client) (any, error) {
-				return c.AddPmemDevice(context.Background(), &PmemConfig{File: pmemFile, ID: &devID})
+			call: func(c *client, body any) (any, error) {
+				return c.AddPmemDevice(context.Background(), body.(*PmemConfig))
 			},
 			body: &PmemConfig{File: pmemFile, ID: &devID},
 		},
@@ -249,8 +249,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "CoreDump",
 			method: http.MethodPut,
 			path:   PathCoreDumpCreate,
-			call: func(c *client) (any, error) {
-				return nil, c.CoreDump(context.Background(), &VMCoreDumpData{DestinationURL: dest})
+			call: func(c *client, body any) (any, error) {
+				return nil, c.CoreDump(context.Background(), body.(*VMCoreDumpData))
 			},
 			body: &VMCoreDumpData{DestinationURL: dest},
 		},
@@ -258,8 +258,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "ReceiveMigration",
 			method: http.MethodPut,
 			path:   PathMigrationReceive,
-			call: func(c *client) (any, error) {
-				return nil, c.ReceiveMigration(context.Background(), &ReceiveMigrationData{ReceiverURL: recv})
+			call: func(c *client, body any) (any, error) {
+				return nil, c.ReceiveMigration(context.Background(), body.(*ReceiveMigrationData))
 			},
 			body: &ReceiveMigrationData{ReceiverURL: recv},
 		},
@@ -267,8 +267,8 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			name:   "SendMigration",
 			method: http.MethodPut,
 			path:   PathMigrationSend,
-			call: func(c *client) (any, error) {
-				return nil, c.SendMigration(context.Background(), &SendMigrationData{DestinationURL: dest})
+			call: func(c *client, body any) (any, error) {
+				return nil, c.SendMigration(context.Background(), body.(*SendMigrationData))
 			},
 			body: &SendMigrationData{DestinationURL: dest},
 		},
@@ -291,7 +291,7 @@ func TestRequestBodyIsConfig(t *testing.T) {
 			defer srv.Close()
 
 			c := &client{builder: requests.URL(srv.URL)}
-			_, err := tc.call(c)
+			_, err := tc.call(c, tc.body)
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(gotMethod).To(Equal(tc.method))
 			g.Expect(gotPath).To(HaveSuffix(tc.path))
