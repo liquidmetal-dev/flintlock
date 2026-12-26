@@ -279,29 +279,31 @@ func (c *client) Resize(ctx context.Context, config *VMResize) error {
 }
 
 // ResizeZone will resize a memory zone.
-func (c *client) ResizeZone(ctx context.Context, _ *VMResizeZone) error {
-	return c.
+func (c *client) ResizeZone(ctx context.Context, config *VMResizeZone) error {
+	rb := c.
 		builder.
 		Clone().
 		Path(PathVMResizeZone).
 		AddValidator(CustomErrValidator(map[int]string{
 			500: "The memory zone could not be resized",
 		})).
-		Put().
-		Fetch(ctx)
+		Put()
+
+	return withBody(rb, config).Fetch(ctx)
 }
 
 // AddDevice is used to add a new device to the VM.
-func (c *client) AddDevice(ctx context.Context, _ *VMAddDevice) (*PciDeviceInfo, error) {
+func (c *client) AddDevice(ctx context.Context, config *VMAddDevice) (*PciDeviceInfo, error) {
 	data := &PciDeviceInfo{}
-	if err := c.
+	rb := c.
 		builder.
 		Clone().
 		Path(PathVMAddDevice).
 		AddValidator(CustomErrValidator(map[int]string{
 			404: "The new device could not be added to the VM instance",
 		})).
-		Put().Handle(ToJSONForCode(200, data)).
+		Put()
+	if err := withBody(rb, config).Handle(ToJSONForCode(200, data)).
 		Fetch(ctx); err != nil {
 		return nil, err
 	}
@@ -310,16 +312,17 @@ func (c *client) AddDevice(ctx context.Context, _ *VMAddDevice) (*PciDeviceInfo,
 }
 
 // RemoveDevice is used to remove a device from the VM.
-func (c *client) RemoveDevice(ctx context.Context, _ *VMRemoveDevice) error {
-	return c.
+func (c *client) RemoveDevice(ctx context.Context, config *VMRemoveDevice) error {
+	rb := c.
 		builder.
 		Clone().
 		Path(PathVMRemoveDevice).
 		AddValidator(CustomErrValidator(map[int]string{
 			404: "The device could not be removed from the VM instance",
 		})).
-		Put().
-		Fetch(ctx)
+		Put()
+
+	return withBody(rb, config).Fetch(ctx)
 }
 
 // AddDisk will add a new disk to the VM.
@@ -361,16 +364,17 @@ func (c *client) AddFs(ctx context.Context, config *FsConfig) (*PciDeviceInfo, e
 }
 
 // AddPmemDevice will add a new pmem device to the VM.
-func (c *client) AddPmemDevice(ctx context.Context, _ *PmemConfig) (*PciDeviceInfo, error) {
+func (c *client) AddPmemDevice(ctx context.Context, config *PmemConfig) (*PciDeviceInfo, error) {
 	data := &PciDeviceInfo{}
-	if err := c.
+	rb := c.
 		builder.
 		Clone().
 		Path(PathVMAddPmem).
 		AddValidator(CustomErrValidator(map[int]string{
 			500: "The new pmem device could not be added to the VM instance",
 		})).
-		Put().Handle(ToJSONForCode(200, data)).
+		Put()
+	if err := withBody(rb, config).Handle(ToJSONForCode(200, data)).
 		Fetch(ctx); err != nil {
 		return nil, err
 	}
@@ -451,8 +455,8 @@ func (c *client) Snapshot(ctx context.Context, config *VMSnapshotConfig) error {
 }
 
 // CoreDump will take a core dump of the VM.
-func (c *client) CoreDump(ctx context.Context, _ *VMCoreDumpData) error {
-	return c.
+func (c *client) CoreDump(ctx context.Context, config *VMCoreDumpData) error {
+	rb := c.
 		builder.
 		Clone().
 		Path(PathCoreDumpCreate).
@@ -460,8 +464,9 @@ func (c *client) CoreDump(ctx context.Context, _ *VMCoreDumpData) error {
 			404: "The VM instance could not be coredumped because it is not created",
 			405: "The VM instance could not be coredumped because it is not booted",
 		})).
-		Put().
-		Fetch(ctx)
+		Put()
+
+	return withBody(rb, config).Fetch(ctx)
 }
 
 // Restore will restore a VM from a snapshot.
@@ -479,27 +484,29 @@ func (c *client) Restore(ctx context.Context, config *RestoreConfig) error {
 }
 
 // ReceiveMigration will receive a VM migration from a URL.
-func (c *client) ReceiveMigration(ctx context.Context, _ *ReceiveMigrationData) error {
-	return c.
+func (c *client) ReceiveMigration(ctx context.Context, config *ReceiveMigrationData) error {
+	rb := c.
 		builder.
 		Clone().
 		Path(PathMigrationReceive).
 		AddValidator(CustomErrValidator(map[int]string{
 			500: "The VM migration could not be received",
 		})).
-		Put().
-		Fetch(ctx)
+		Put()
+
+	return withBody(rb, config).Fetch(ctx)
 }
 
 // SendMigration will send a VM migration to a URL.
-func (c *client) SendMigration(ctx context.Context, _ *SendMigrationData) error {
-	return c.
+func (c *client) SendMigration(ctx context.Context, config *SendMigrationData) error {
+	rb := c.
 		builder.
 		Clone().
 		Path(PathMigrationSend).
 		AddValidator(CustomErrValidator(map[int]string{
 			500: "The VM migration could not be sent",
 		})).
-		Put().
-		Fetch(ctx)
+		Put()
+
+	return withBody(rb, config).Fetch(ctx)
 }
