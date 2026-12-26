@@ -21,36 +21,64 @@ type Validator interface {
 
 type validate struct {
 	validator *playgroundValidator.Validate
+	// err is set when registering a custom validation failed. It is
+	// returned by ValidateStruct so that a broken registration fails
+	// closed instead of silently skipping that validation.
+	err error
+}
+
+type validationRegistration struct {
+	tag string
+	fn  playgroundValidator.Func
+}
+
+func registerValidations(
+	validator *playgroundValidator.Validate,
+	registrations []validationRegistration,
+) error {
+	for _, registration := range registrations {
+		if err := validator.RegisterValidation(registration.tag, registration.fn, false); err != nil {
+			return fmt.Errorf("registering %q validation: %w", registration.tag, err)
+		}
+	}
+
+	return nil
 }
 
 func NewValidator() Validator {
 	validator := playgroundValidator.New()
 
-	// TODO(@jmickey): Do something with this error maybe? #236
-	_ = validator.RegisterValidation("imageURI", customImageURIValidator, false)
-	_ = validator.RegisterValidation("datetimeInPast", customTimestampValidator, false)
-	_ = validator.RegisterValidation("guestDeviceName", customNetworkGuestDeviceNameValidator, false)
-	_ = validator.RegisterValidation("notReservedMAC", customNotReservedMACValidator, false)
-	_ = validator.RegisterValidation("novirtiofs", customNoVirtioFSValidator, false)
-	_ = validator.RegisterValidation("onlyOneVirtioFS", customOnlyOneVirtioFSValidator, false)
-	_ = validator.RegisterValidation("multipleVolSources", customMultipleVolSources, false)
-	_ = validator.RegisterValidation("noReadOnlyVirtioFS", customNoReadOnlyVirtioFSValidator, false)
-	_ = validator.RegisterValidation("uniqueMountPoints", customUniqueMountPointsValidator, false)
-	_ = validator.RegisterValidation("kvmCapability", customKVMCapabilityValidator, false)
-	_ = validator.RegisterValidation("imageFilePath", customImageFilePathValidator, false)
-	_ = validator.RegisterValidation("noReadOnlyOverlay", customNoReadOnlyOverlayValidator, false)
-	_ = validator.RegisterValidation("overlayMinSize", customOverlayMinSizeValidator, false)
-	_ = validator.RegisterValidation("noOverlayVolumes", customNoOverlayVolumesValidator, false)
-	_ = validator.RegisterValidation("rootMountPoint", customRootMountPointValidator, false)
-	_ = validator.RegisterValidation("noRootMountPoint", customNoRootMountPointValidator, false)
+	err := registerValidations(validator, []validationRegistration{
+		{tag: "imageURI", fn: customImageURIValidator},
+		{tag: "datetimeInPast", fn: customTimestampValidator},
+		{tag: "guestDeviceName", fn: customNetworkGuestDeviceNameValidator},
+		{tag: "notReservedMAC", fn: customNotReservedMACValidator},
+		{tag: "novirtiofs", fn: customNoVirtioFSValidator},
+		{tag: "onlyOneVirtioFS", fn: customOnlyOneVirtioFSValidator},
+		{tag: "multipleVolSources", fn: customMultipleVolSources},
+		{tag: "noReadOnlyVirtioFS", fn: customNoReadOnlyVirtioFSValidator},
+		{tag: "uniqueMountPoints", fn: customUniqueMountPointsValidator},
+		{tag: "kvmCapability", fn: customKVMCapabilityValidator},
+		{tag: "imageFilePath", fn: customImageFilePathValidator},
+		{tag: "noReadOnlyOverlay", fn: customNoReadOnlyOverlayValidator},
+		{tag: "overlayMinSize", fn: customOverlayMinSizeValidator},
+		{tag: "noOverlayVolumes", fn: customNoOverlayVolumesValidator},
+		{tag: "rootMountPoint", fn: customRootMountPointValidator},
+		{tag: "noRootMountPoint", fn: customNoRootMountPointValidator},
+	})
 	validator.RegisterStructValidation(customMicroVMSpecStructLevelValidation, models.MicroVMSpec{})
 
 	return &validate{
 		validator: validator,
+		err:       err,
 	}
 }
 
 func (v *validate) ValidateStruct(obj interface{}) error {
+	if v.err != nil {
+		return v.err
+	}
+
 	if err := v.validator.Struct(obj); err != nil {
 		return fmt.Errorf("validation failures found: %w", err)
 	}
