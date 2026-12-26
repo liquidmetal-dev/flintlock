@@ -33,6 +33,7 @@ func newDeletePlan(input *DeletePlanInput) *microvmDeletePlan {
 	return &microvmDeletePlan{
 		vm:         input.VM,
 		stateDir:   path.Join(input.StateDirectory, "vm", input.VM.ID.String()),
+		vmRoot:     path.Join(input.StateDirectory, "vm"),
 		socketRoot: models.SocketRoot(input.SocketDirectory, input.VM.ID),
 		steps:      []planner.Procedure{},
 	}
@@ -52,6 +53,7 @@ func MicroVMRestoreCleanupPlan(input *DeletePlanInput) planner.Plan {
 type microvmDeletePlan struct {
 	vm             *models.MicroVM
 	stateDir       string
+	vmRoot         string
 	socketRoot     string
 	restoreCleanup bool
 
@@ -127,7 +129,10 @@ func (p *microvmDeletePlan) Create(ctx context.Context) ([]planner.Procedure, er
 		}
 	}
 
-	if err := p.addStep(ctx, runtime.NewDeleteDirectory(p.stateDir, ports.FileSystem)); err != nil {
+	if err := p.addStep(
+		ctx,
+		runtime.NewDeleteDirectoryAndEmptyParents(p.stateDir, p.vmRoot, ports.FileSystem),
+	); err != nil {
 		return nil, fmt.Errorf("adding root dir step: %w", err)
 	}
 

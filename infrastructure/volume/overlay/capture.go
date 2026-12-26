@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/liquidmetal-dev/flintlock/pkg/dirlock"
 	"os"
 	"path/filepath"
 
@@ -21,7 +22,7 @@ import (
 func (s *Service) Capture(ctx context.Context, ref ports.VolumeRef, destDir string) (*models.CapturedVolume, error) {
 	logger := s.logger(ctx, ref)
 
-	if err := os.MkdirAll(destDir, dirPerm); err != nil {
+	if err := dirlock.OSMkdirAll(destDir, dirPerm); err != nil {
 		return nil, fmt.Errorf("creating %s: %w", destDir, err)
 	}
 
@@ -115,7 +116,7 @@ func (s *Service) Restore(ctx context.Context, in ports.VolumeRestoreInput) (*po
 
 	dir := s.volumesDir(in.VMID)
 
-	if err := os.MkdirAll(dir, dirPerm); err != nil {
+	if err := dirlock.OSMkdirAll(dir, dirPerm); err != nil {
 		return nil, fmt.Errorf("creating %s: %w", dir, err)
 	}
 

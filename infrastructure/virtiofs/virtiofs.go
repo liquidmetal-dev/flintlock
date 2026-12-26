@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/liquidmetal-dev/flintlock/pkg/dirlock"
 	"os"
 	"os/exec"
 	"syscall"
@@ -148,7 +149,7 @@ func (s *vFSService) ensureState(state State) error {
 	}
 
 	if !exists {
-		if err = s.fs.MkdirAll(state.Root(), defaults.DataDirPerm); err != nil {
+		if err = dirlock.MkdirAll(s.fs, state.Root(), defaults.DataDirPerm); err != nil {
 			return fmt.Errorf("creating state directory %s: %w", state.Root(), err)
 		}
 	}
