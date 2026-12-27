@@ -308,6 +308,13 @@ This will run the tests directly on your host with minimal fuss.
 You must ensure that you have installed all the dependencies per the
 [Quick-Start guide][quick-start].
 
+Interrupting a running e2e test with `Ctrl-C` (`SIGINT`) or `SIGTERM` triggers
+cleanup before exiting: active MicroVMs and snapshots are deleted through
+`flintlockd`, the private registry (if started), `flintlockd` and `containerd`
+are stopped, and the test bridge, thinpool, loop devices and directories are
+removed so the suite can be re-run immediately. Sending a second signal during
+cleanup exits immediately.
+
 ### In a local docker container
 
 ```

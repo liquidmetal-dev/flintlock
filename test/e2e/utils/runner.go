@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	ccfg "github.com/containerd/containerd/v2/cmd/containerd/server/config"
@@ -66,6 +67,13 @@ type Runner struct {
 	flintlockdSession *gexec.Session
 	flintlockdConn    *grpc.ClientConn
 	flintlockdFlags   []string
+
+	// unregisterCleanup unregisters Teardown from the signal handler. It
+	// is set by Setup and cleared by Teardown.
+	unregisterCleanup func()
+	// tornDown is set by the first Teardown, so that a second one, from
+	// the signal handler or from the defer of the test, does nothing.
+	tornDown bool
 }
 
 // NewRunner creates a new instance of Runner with a set of Params. flintlockd
@@ -90,18 +98,79 @@ func NewRunner(params *Params, flintlockdFlags ...string) Runner {
 // All opened connections and started processes are saved for later shutdown.
 // Teardown should be called before Setup in a defer.
 func (r *Runner) Setup() v1alpha1.MicroVMClient {
+	// Register the teardown before anything is set up, so that it also
+	// runs when the tests are interrupted during the setup.
+	teardownMu.Lock()
+	r.unregisterCleanup = RegisterInterruptCleanup(r.teardownOnInterrupt)
+	teardownMu.Unlock()
+
 	r.checkVMMs()
 	checkContainerdVersion()
+
+	if r.isTornDown() {
+		return nil
+	}
+
 	makeDirectories()
+
+	if r.isTornDown() {
+		return nil
+	}
+
 	r.createThinPools()
+
+	if r.isTornDown() {
+		return nil
+	}
+
 	createBridge()
+
+	if r.isTornDown() {
+		return nil
+	}
+
 	r.writeContainerdConfig()
+
+	if r.isTornDown() {
+		return nil
+	}
+
 	r.buildFLBinary()
+
+	if r.isTornDown() {
+		return nil
+	}
+
 	r.startContainerd()
+
+	if r.isTornDown() {
+		return nil
+	}
+
 	r.startFlintlockd()
+
+	if r.isTornDown() {
+		return nil
+	}
+
 	r.dialGRPCServer()
 
-	return v1alpha1.NewMicroVMClient(r.flintlockdConn)
+	teardownMu.Lock()
+	conn := r.flintlockdConn
+	teardownMu.Unlock()
+
+	if conn == nil {
+		return nil
+	}
+
+	return v1alpha1.NewMicroVMClient(conn)
+}
+
+func (r *Runner) isTornDown() bool {
+	teardownMu.Lock()
+	defer teardownMu.Unlock()
+
+	return r.tornDown
 }
 
 // Teardown will gracefully close and kill all connections and processes which were
@@ -113,35 +182,95 @@ func (r *Runner) Setup() v1alpha1.MicroVMClient {
 // r.Setup()
 // .
 func (r *Runner) Teardown() {
+	if err := r.teardown(false); err != nil {
+		gm.Expect(err).NotTo(gm.HaveOccurred())
+	}
+}
+
+// teardownOnInterrupt runs teardown from the interrupt signal handler. Errors
+// are logged rather than asserted with Gomega, because a failed assertion in a
+// non-test goroutine aborts the goroutine before cleanup finishes and prevents
+// os.Exit from running.
+func (r *Runner) teardownOnInterrupt() {
+	if err := r.teardown(true); err != nil {
+		log.Printf("TEST INFO: errors during interrupt teardown: %s", err)
+	}
+}
+
+func (r *Runner) teardown(onInterrupt bool) error {
+	// The signal handler can call teardown while the deferred teardown of
+	// the test runs, and the other way round.
+	teardownMu.Lock()
+	defer teardownMu.Unlock()
+
+	if r.tornDown {
+		return nil
+	}
+
+	r.tornDown = true
+
+	if r.unregisterCleanup != nil {
+		r.unregisterCleanup()
+		r.unregisterCleanup = nil
+	}
+
+	skipTeardown := r.params != nil && (r.params.SkipTeardown || r.params.SkipDelete)
+
+	// On interrupt, delete active MicroVMs and snapshots before closing the
+	// gRPC connection and stopping flintlockd. VMMs run in their own session
+	// and keep running when flintlockd is stopped, holding thinpool devices
+	// open so the thinpool cannot be removed.
+	if onInterrupt && !skipTeardown && r.flintlockdConn != nil {
+		CleanupActiveResources(
+			v1alpha1.NewMicroVMClient(r.flintlockdConn),
+			snapv1.NewSnapshotServiceClient(r.flintlockdConn),
+		)
+	}
+
 	if r.flintlockdConn != nil {
-		r.flintlockdConn.Close()
+		_ = r.flintlockdConn.Close()
+		r.flintlockdConn = nil
 	}
 
 	// If either of these is true, we should still close the connection held
 	// by the runner itself. The other processes can be killed manually after
 	// debugging.
-	if r.params.SkipTeardown || r.params.SkipDelete {
+	if skipTeardown {
 		log.Println("TEST INFO: skipping teardown, containerd, flintlockd and their resources are left in place")
 
-		return
+		return nil
 	}
 
-	if r.flintlockdSession != nil {
-		log.Println("TEST INFO: stopping flintlockd")
-		r.flintlockdSession.Terminate().Wait()
+	var errs []error
+
+	if err := stopSession("flintlockd", r.flintlockdSession); err != nil {
+		errs = append(errs, err)
 	}
 
-	if r.containerdSession != nil {
-		log.Println("TEST INFO: stopping containerd")
-		r.containerdSession.Terminate().Wait()
+	r.flintlockdSession = nil
+
+	if err := stopSession("containerd", r.containerdSession); err != nil {
+		errs = append(errs, err)
 	}
 
-	deleteBridge()
-	r.cleanupThinPools()
-	cleanupDirectories()
+	r.containerdSession = nil
+
+	if err := deleteBridge(); err != nil {
+		errs = append(errs, err)
+	}
+
+	if err := r.cleanupThinPools(); err != nil {
+		errs = append(errs, err)
+	}
+
+	if err := cleanupDirectories(); err != nil {
+		errs = append(errs, err)
+	}
 
 	log.Println("TEST INFO: removing the flintlockd build artefacts")
 	gexec.CleanupBuildArtifacts()
+
+	return errors.Join(errs...)
 }
 
 func makeDirectories() {
@@ -151,14 +280,19 @@ func makeDirectories() {
 	gm.Expect(os.MkdirAll(HostsDir, os.ModePerm)).To(gm.Succeed())
 }
 
-func cleanupDirectories() {
+func cleanupDirectories() error {
 	log.Printf("TEST INFO: removing directories %s, %s, %s and %s",
 		containerdCfgDir, containerdRootDir, containerdStateDir, e2eDataDir)
 
-	gm.Expect(os.RemoveAll(containerdCfgDir)).To(gm.Succeed())
-	gm.Expect(os.RemoveAll(containerdRootDir)).To(gm.Succeed())
-	gm.Expect(os.RemoveAll(containerdStateDir)).To(gm.Succeed())
-	gm.Expect(os.RemoveAll(e2eDataDir)).To(gm.Succeed())
+	var errs []error
+
+	for _, dir := range []string{containerdCfgDir, containerdRootDir, containerdStateDir, e2eDataDir} {
+		if err := os.RemoveAll(dir); err != nil {
+			errs = append(errs, fmt.Errorf("removing directory %s: %w", dir, err))
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // ContainerdMajorVersion returns the major version from the output of
@@ -225,25 +359,34 @@ func (r *Runner) createThinPools() {
 	gm.Eventually(session, "20s").Should(gexec.Exit(0))
 }
 
-func (r *Runner) cleanupThinPools() {
-	if r.params.SkipSetupThinpool {
-		log.Printf("TEST INFO: skipping thinpool cleanup, thinpool %s is left in place", r.params.ThinpoolName)
+func (r *Runner) cleanupThinPools() error {
+	if r.params == nil || r.params.SkipSetupThinpool {
+		if r.params != nil {
+			log.Printf("TEST INFO: skipping thinpool cleanup, thinpool %s is left in place", r.params.ThinpoolName)
+		}
 
-		return
+		return nil
 	}
 
 	log.Printf("TEST INFO: removing thinpool %s, its loop devices and backing files", r.params.ThinpoolName)
 
-	gm.Expect(dmsetup.RemoveDevice(r.params.ThinpoolName, dmsetup.RemoveWithForce)).To(gm.Succeed())
+	var errs []error
+
+	if err := dmsetup.RemoveDevice(r.params.ThinpoolName, dmsetup.RemoveWithForce); err != nil {
+		errs = append(errs, fmt.Errorf("removing thinpool %s: %w", r.params.ThinpoolName, err))
+	}
 
 	cmd := exec.Command("losetup")
-	loopDevices := grep(cmd, loopDeviceTag, 0)
+
+	loopDevices, err := grep(cmd, loopDeviceTag, 0)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("listing loop devices: %w", err))
+	}
 
 	for _, dev := range loopDevices {
-		command := exec.Command("losetup", "-d", dev)
-		session, err := gexec.Start(command, gk.GinkgoWriter, gk.GinkgoWriter)
-		gm.Expect(err).NotTo(gm.HaveOccurred())
-		gm.Eventually(session).Should(gexec.Exit(0))
+		if output, err := exec.Command("losetup", "-d", dev).CombinedOutput(); err != nil {
+			errs = append(errs, fmt.Errorf("detaching loop device %s: %w (%s)", dev, err, strings.TrimSpace(string(output))))
+		}
 	}
 
 	// The backing files hold the thinpool metadata. If they are reused with a
@@ -251,8 +394,12 @@ func (r *Runner) cleanupThinPools() {
 	// ids that already exist in the pool.
 	for _, name := range []string{"data", "metadata"} {
 		backingFile := filepath.Join(thinpoolBackingDir, name+"-"+loopDeviceTag)
-		gm.Expect(os.RemoveAll(backingFile)).To(gm.Succeed())
+		if err := os.RemoveAll(backingFile); err != nil {
+			errs = append(errs, fmt.Errorf("removing backing file %s: %w", backingFile, err))
+		}
 	}
+
+	return errors.Join(errs...)
 }
 
 func createBridge() {
@@ -279,19 +426,20 @@ func bridgeExists() bool {
 	return cmd.Run() == nil
 }
 
-func deleteBridge() {
+func deleteBridge() error {
 	if !bridgeExists() {
 		log.Printf("TEST INFO: bridge %s does not exist, nothing to delete", bridgeName)
 
-		return
+		return nil
 	}
 
 	log.Printf("TEST INFO: deleting bridge %s", bridgeName)
 
-	command := exec.Command("ip", "link", "delete", bridgeName, "type", "bridge")
-	session, err := gexec.Start(command, gk.GinkgoWriter, gk.GinkgoWriter)
-	gm.Expect(err).NotTo(gm.HaveOccurred())
-	gm.Eventually(session).Should(gexec.Exit(0))
+	if output, err := exec.Command("ip", "link", "delete", bridgeName, "type", "bridge").CombinedOutput(); err != nil {
+		return fmt.Errorf("deleting bridge %s: %w (%s)", bridgeName, err, strings.TrimSpace(string(output)))
+	}
+
+	return nil
 }
 
 func (r *Runner) writeContainerdConfig() {
@@ -346,10 +494,22 @@ func (r *Runner) startContainerd() {
 		containerdCfg, r.params.ContainerdLogLevel)
 
 	ctrdCmd := exec.Command(containerdBin, "--config", containerdCfg)
+	// Start containerd in its own process group so Ctrl-C does not terminate
+	// it before the interrupt handler deletes active MicroVMs.
+	ctrdCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	ctrdSess, err := gexec.Start(ctrdCmd, gk.GinkgoWriter, gk.GinkgoWriter)
 	gm.Expect(err).NotTo(gm.HaveOccurred())
 
+	teardownMu.Lock()
+	if r.tornDown {
+		teardownMu.Unlock()
+		_ = stopSession("containerd", ctrdSess)
+
+		return
+	}
+
 	r.containerdSession = ctrdSess
+	teardownMu.Unlock()
 }
 
 func (r *Runner) startFlintlockd() {
@@ -375,13 +535,25 @@ func (r *Runner) startFlintlockd() {
 
 	//nolint: gosec // We know what we're doing.
 	flCmd := exec.Command(r.flintlockdBin, args...)
+	// Start flintlockd in its own process group so Ctrl-C does not shut it
+	// down before the interrupt handler deletes active MicroVMs and snapshots.
+	flCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	log.Printf("TEST INFO: starting flintlockd with arguments: %s", strings.Join(flCmd.Args[1:], " "))
 
 	flSess, err := gexec.Start(flCmd, gk.GinkgoWriter, gk.GinkgoWriter)
 	gm.Expect(err).NotTo(gm.HaveOccurred())
 
+	teardownMu.Lock()
+	if r.tornDown {
+		teardownMu.Unlock()
+		_ = stopSession("flintlockd", flSess)
+
+		return
+	}
+
 	r.flintlockdSession = flSess
+	teardownMu.Unlock()
 }
 
 func (r *Runner) dialGRPCServer() {
@@ -405,12 +577,25 @@ func (r *Runner) dialGRPCServer() {
 
 	log.Printf("TEST INFO: connected to flintlockd at %s", grpcDialTarget)
 
+	teardownMu.Lock()
+	if r.tornDown {
+		teardownMu.Unlock()
+		_ = conn.Close()
+
+		return
+	}
+
 	r.flintlockdConn = conn
+	teardownMu.Unlock()
 }
 
 func getParentInterface() (string, error) {
 	cmd := exec.Command("ip", "route", "show")
-	iface := grep(cmd, "default", 4)
+
+	iface, err := grep(cmd, "default", 4)
+	if err != nil {
+		return "", err
+	}
 
 	if len(iface) == 0 {
 		return "", errors.New("parent interface not found")
@@ -419,9 +604,11 @@ func getParentInterface() (string, error) {
 	return iface[0], nil
 }
 
-func grep(cmd *exec.Cmd, match string, loc int) []string {
+func grep(cmd *exec.Cmd, match string, loc int) ([]string, error) {
 	output, err := cmd.Output()
-	gm.Expect(err).NotTo(gm.HaveOccurred())
+	if err != nil {
+		return nil, fmt.Errorf("running %s: %w", cmd.Path, err)
+	}
 
 	scanner := bufio.NewScanner(strings.NewReader(string(output)))
 	out := []string{}
@@ -429,13 +616,18 @@ func grep(cmd *exec.Cmd, match string, loc int) []string {
 	for scanner.Scan() {
 		line := scanner.Text()
 		if strings.Contains(line, match) {
-			parts := strings.Split(line, " ")
-
-			out = append(out, parts[loc])
+			parts := strings.Fields(line)
+			if loc < len(parts) {
+				out = append(out, parts[loc])
+			}
 		}
 	}
 
-	return out
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("scanning output of %s: %w", cmd.Path, err)
+	}
+
+	return out, nil
 }
 
 func baseDir() string {
