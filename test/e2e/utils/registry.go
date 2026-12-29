@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	gk "github.com/onsi/ginkgo/v2"
@@ -63,8 +66,11 @@ type registryLogEntry struct {
 
 // Registry is a private image registry which only allows authenticated access.
 type Registry struct {
-	dir     string
-	session *gexec.Session
+	mu                sync.Mutex
+	dir               string
+	session           *gexec.Session
+	unregisterCleanup func()
+	stopped           bool
 }
 
 // NewRegistry creates a new instance of Registry which will keep its
@@ -79,6 +85,10 @@ func NewRegistry(dir string) *Registry {
 // it to be ready.
 // Stop should be called before Start in a defer.
 func (r *Registry) Start() {
+	r.mu.Lock()
+	r.unregisterCleanup = RegisterInterruptCleanup(r.stopOnInterrupt)
+	r.mu.Unlock()
+
 	htpasswdPath := filepath.Join(r.dir, "htpasswd")
 	configPath := filepath.Join(r.dir, "config.json")
 
@@ -109,12 +119,27 @@ func (r *Registry) Start() {
 	gm.Expect(err).NotTo(gm.HaveOccurred())
 	gm.Expect(os.WriteFile(configPath, config, 0o600)).To(gm.Succeed())
 
+	if r.isStopped() {
+		return
+	}
+
 	log.Printf("TEST INFO: starting the registry on %s with config %s", registryAddress, configPath)
 
-	session, err := gexec.Start(exec.Command(registryBin, "serve", configPath), gk.GinkgoWriter, gk.GinkgoWriter)
+	cmd := exec.Command(registryBin, "serve", configPath)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	session, err := gexec.Start(cmd, gk.GinkgoWriter, gk.GinkgoWriter)
 	gm.Expect(err).NotTo(gm.HaveOccurred())
 
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		_ = stopSession("the registry", session)
+
+		return
+	}
+
 	r.session = session
+	r.mu.Unlock()
 
 	// The registry is ready when it answers and asks us to authenticate.
 	gm.Eventually(func() (int, error) {
@@ -124,16 +149,56 @@ func (r *Registry) Start() {
 	log.Printf("TEST INFO: the registry is ready on %s", registryAddress)
 }
 
+func (r *Registry) isStopped() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.stopped
+}
+
 // Stop stops the registry and removes its configuration and images.
 func (r *Registry) Stop() {
-	if r.session != nil {
-		log.Println("TEST INFO: stopping the registry")
-		r.session.Terminate().Wait()
+	if err := r.stop(); err != nil {
+		gm.Expect(err).NotTo(gm.HaveOccurred())
 	}
+}
+
+func (r *Registry) stopOnInterrupt() {
+	if err := r.stop(); err != nil {
+		log.Printf("TEST INFO: errors stopping the registry during interrupt cleanup: %s", err)
+	}
+}
+
+func (r *Registry) stop() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.stopped {
+		return nil
+	}
+
+	r.stopped = true
+
+	if r.unregisterCleanup != nil {
+		r.unregisterCleanup()
+		r.unregisterCleanup = nil
+	}
+
+	var errs []error
+
+	if err := stopSession("the registry", r.session); err != nil {
+		errs = append(errs, err)
+	}
+
+	r.session = nil
 
 	log.Printf("TEST INFO: removing the registry directory %s", r.dir)
 
-	gm.Expect(os.RemoveAll(r.dir)).To(gm.Succeed())
+	if err := os.RemoveAll(r.dir); err != nil {
+		errs = append(errs, fmt.Errorf("removing the registry directory %s: %w", r.dir, err))
+	}
+
+	return errors.Join(errs...)
 }
 
 // Seed copies the image to the registry and returns the reference to use to

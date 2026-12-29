@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -2801,4 +2802,298 @@ func TestProcessHasOpenFile(t *testing.T) {
 	hasAfterClose, err := u.ProcessHasOpenFile(pid, openPath)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(hasAfterClose).To(BeFalse())
+}
+
+// The teardown of a runner which is set up runs when the tests are
+// interrupted, in reverse registration order (LIFO), and only then. A runner
+// which was already torn down by its test is not torn down again.
+func TestInterruptCleanupsRunAll(t *testing.T) {
+	g := NewWithT(t)
+
+	cleanups := u.NewInterruptCleanups()
+
+	ran := []string{}
+
+	cleanups.Add(func() { ran = append(ran, "first") })
+	unregisterSecond := cleanups.Add(func() { ran = append(ran, "second") })
+	cleanups.Add(func() { ran = append(ran, "third") })
+	unregisterSecond()
+	// Unregistering again does nothing.
+	unregisterSecond()
+
+	g.Expect(ran).To(BeEmpty())
+
+	cleanups.RunAll()
+	g.Expect(ran).To(Equal([]string{"third", "first"}))
+
+	// The cleanups which ran are not run again.
+	cleanups.RunAll()
+	g.Expect(ran).To(Equal([]string{"third", "first"}))
+}
+
+func TestInterruptCleanupsRunAllWithoutCleanups(_ *testing.T) {
+	// Interrupting the tests before a runner is set up, or after the last
+	// one was torn down, is not an error.
+	u.NewInterruptCleanups().RunAll()
+}
+
+func TestInterruptCleanupsRunAllRecoversPanic(t *testing.T) {
+	g := NewWithT(t)
+
+	cleanups := u.NewInterruptCleanups()
+
+	ran := []string{}
+
+	cleanups.Add(func() { ran = append(ran, "first") })
+	cleanups.Add(func() { panic("unexpected cleanup failure") })
+	cleanups.Add(func() { ran = append(ran, "third") })
+
+	cleanups.RunAll()
+	g.Expect(ran).To(Equal([]string{"third", "first"}))
+}
+
+type customSignal string
+
+func (s customSignal) String() string { return string(s) }
+func (s customSignal) Signal()        {}
+
+func TestSignalExitCode(t *testing.T) {
+	g := NewWithT(t)
+
+	// The exit codes a shell reports for Ctrl-C and for kill.
+	g.Expect(u.SignalExitCode(os.Interrupt)).To(Equal(130))
+	g.Expect(u.SignalExitCode(syscall.SIGTERM)).To(Equal(143))
+	g.Expect(u.SignalExitCode(customSignal("other"))).To(Equal(1))
+}
+
+type interruptMicroVMClient struct {
+	v1alpha1.MicroVMClient
+
+	mu           sync.Mutex
+	vms          map[string]*types.MicroVM
+	listNS       []string
+	deletedUIDs  []string
+	listErr      error
+	deleteErrUID string
+}
+
+func (c *interruptMicroVMClient) ListMicroVMs(
+	_ context.Context, in *v1alpha1.ListMicroVMsRequest, _ ...grpc.CallOption,
+) (*v1alpha1.ListMicroVMsResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.listNS = append(c.listNS, in.GetNamespace())
+
+	if c.listErr != nil {
+		return nil, c.listErr
+	}
+
+	resp := &v1alpha1.ListMicroVMsResponse{}
+
+	for _, vm := range c.vms {
+		if in.GetNamespace() == "" || vm.GetSpec().GetNamespace() == in.GetNamespace() {
+			resp.Microvm = append(resp.Microvm, vm)
+		}
+	}
+
+	return resp, nil
+}
+
+func (c *interruptMicroVMClient) DeleteMicroVM(
+	_ context.Context, in *v1alpha1.DeleteMicroVMRequest, _ ...grpc.CallOption,
+) (*emptypb.Empty, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.deletedUIDs = append(c.deletedUIDs, in.GetUid())
+
+	if c.deleteErrUID == in.GetUid() {
+		return nil, errors.New("delete failed")
+	}
+
+	delete(c.vms, in.GetUid())
+
+	return &emptypb.Empty{}, nil
+}
+
+type interruptSnapshotClient struct {
+	snapv1.SnapshotServiceClient
+
+	mu          sync.Mutex
+	snapshots   []*types.Snapshot
+	listNS      []string
+	deletedUIDs []string
+	listErr     error
+	deleteErr   error
+}
+
+func (c *interruptSnapshotClient) ListSnapshots(
+	_ context.Context, in *snapv1.ListSnapshotsRequest, _ ...grpc.CallOption,
+) (*snapv1.ListSnapshotsResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.listNS = append(c.listNS, in.GetNamespace())
+
+	if c.listErr != nil {
+		return nil, c.listErr
+	}
+
+	return &snapv1.ListSnapshotsResponse{Snapshots: c.snapshots}, nil
+}
+
+func (c *interruptSnapshotClient) DeleteSnapshot(
+	_ context.Context, in *snapv1.DeleteSnapshotRequest, _ ...grpc.CallOption,
+) (*emptypb.Empty, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.deletedUIDs = append(c.deletedUIDs, in.GetRef().GetUid())
+
+	if c.deleteErr != nil {
+		return nil, c.deleteErr
+	}
+
+	return &emptypb.Empty{}, nil
+}
+
+func TestCleanupActiveResources(t *testing.T) {
+	t.Run("deletes all MicroVMs and snapshots across namespaces", func(t *testing.T) {
+		g := NewWithT(t)
+
+		mvms := &interruptMicroVMClient{
+			vms: map[string]*types.MicroVM{
+				"uid-1": {Spec: &types.MicroVMSpec{Id: "mvm0", Namespace: "ns-a", Uid: ptr.String("uid-1")}},
+				"uid-2": {Spec: &types.MicroVMSpec{Id: "mvm1", Namespace: "ns-b", Uid: ptr.String("uid-2")}},
+			},
+		}
+		snaps := &interruptSnapshotClient{
+			snapshots: []*types.Snapshot{
+				{Uid: "snap-1", Namespace: "ns-a"},
+				{Uid: "snap-2", Namespace: "ns-b"},
+			},
+		}
+
+		u.CleanupActiveResources(mvms, snaps)
+
+		g.Expect(mvms.listNS).To(ContainElement(""))
+		g.Expect(mvms.deletedUIDs).To(ConsistOf("uid-1", "uid-2"))
+		g.Expect(mvms.vms).To(BeEmpty())
+
+		g.Expect(snaps.listNS).To(Equal([]string{""}))
+		g.Expect(snaps.deletedUIDs).To(Equal([]string{"snap-1", "snap-2"}))
+	})
+
+	t.Run("tolerates API errors and cleans up remaining resources", func(t *testing.T) {
+		g := NewWithT(t)
+
+		mvms := &interruptMicroVMClient{
+			vms: map[string]*types.MicroVM{
+				"uid-err": {Spec: &types.MicroVMSpec{Id: "mvm0", Namespace: "ns-a", Uid: ptr.String("uid-err")}},
+				"uid-ok":  {Spec: &types.MicroVMSpec{Id: "mvm1", Namespace: "ns-b", Uid: ptr.String("uid-ok")}},
+			},
+			deleteErrUID: "uid-err",
+		}
+		snaps := &interruptSnapshotClient{
+			snapshots: []*types.Snapshot{
+				{Uid: "snap-1", Namespace: "ns-a"},
+			},
+			deleteErr: errors.New("snapshot delete failed"),
+		}
+
+		u.CleanupActiveResources(mvms, snaps)
+
+		g.Expect(mvms.deletedUIDs).To(ContainElement("uid-ok"))
+		g.Expect(mvms.vms).NotTo(HaveKey("uid-ok"))
+		g.Expect(snaps.deletedUIDs).To(Equal([]string{"snap-1"}))
+	})
+
+	t.Run("tolerates list errors", func(_ *testing.T) {
+		mvms := &interruptMicroVMClient{listErr: errors.New("unavailable")}
+		snaps := &interruptSnapshotClient{listErr: errors.New("unavailable")}
+
+		u.CleanupActiveResources(mvms, snaps)
+	})
+}
+
+func TestInterruptHandlerRunsCleanupsAndExits(t *testing.T) {
+	const helperEnv = "FLINTLOCK_E2E_SIGNAL_HELPER"
+
+	appendLine := func(path, line string) {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			panic(err)
+		}
+
+		_, _ = f.WriteString(line + "\n")
+		_ = f.Close()
+	}
+
+	if logFile := os.Getenv(helperEnv); logFile != "" {
+		u.RegisterInterruptCleanup(func() {
+			appendLine(logFile, "first")
+		})
+		unregister := u.RegisterInterruptCleanup(func() {
+			appendLine(logFile, "unregistered")
+		})
+		u.RegisterInterruptCleanup(func() {
+			appendLine(logFile, "second")
+		})
+		unregister()
+
+		appendLine(logFile, "ready")
+
+		select {}
+	}
+
+	tt := []struct {
+		name         string
+		sig          syscall.Signal
+		expectedCode int
+	}{
+		{
+			name:         "SIGINT",
+			sig:          syscall.SIGINT,
+			expectedCode: 130,
+		},
+		{
+			name:         "SIGTERM",
+			sig:          syscall.SIGTERM,
+			expectedCode: 143,
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			logFile := filepath.Join(t.TempDir(), "signal.log")
+
+			cmd := exec.Command(os.Args[0], "-test.run=^TestInterruptHandlerRunsCleanupsAndExits$")
+			cmd.Env = append(os.Environ(), helperEnv+"="+logFile)
+			g.Expect(cmd.Start()).To(Succeed())
+
+			g.Eventually(func() string {
+				content, err := os.ReadFile(logFile)
+				if err != nil {
+					return ""
+				}
+
+				return string(content)
+			}, "10s", "20ms").Should(ContainSubstring("ready\n"))
+
+			g.Expect(cmd.Process.Signal(tc.sig)).To(Succeed())
+
+			err := cmd.Wait()
+
+			var exitErr *exec.ExitError
+			g.Expect(errors.As(err, &exitErr)).To(BeTrue(), "expected exit error, got: %v", err)
+			g.Expect(exitErr.ExitCode()).To(Equal(tc.expectedCode))
+
+			content, err := os.ReadFile(logFile)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(string(content)).To(Equal("ready\nsecond\nfirst\n"))
+		})
+	}
 }
